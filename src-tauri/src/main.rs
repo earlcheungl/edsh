@@ -1,0 +1,1000 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::{HashSet, VecDeque};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
+use url::Url;
+
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static SHELL_FIRST_MODE: AtomicBool = AtomicBool::new(false);
+static RUN_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+const SETTINGS_SCRIPT: &str = include_str!("settings_overlay.js");
+
+const DEFAULT_COMMAND: &str = r#"if [ -n "${DSH_LITE_NODE_BIN:-}" ] && [ -d "$DSH_LITE_NODE_BIN" ]; then export PATH="$DSH_LITE_NODE_BIN:$PATH"; fi
+export npm_config_loglevel=http
+export npm_config_prefer_offline=true
+export npm_config_audit=false
+export npm_config_fund=false
+if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open; fi"#;
+
+/// The harness process launched in shell-first mode (None in plugin/direct mode).
+#[derive(Default)]
+struct ChildState {
+    child: Mutex<Option<Child>>,
+}
+
+#[derive(serde::Serialize)]
+struct SettingsInfo {
+    command: String,
+    proxy: String,
+    source: String,
+    config_path: String,
+    default_command: String,
+    env_override: bool,
+}
+
+fn primary_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("main")
+        .or_else(|| app.get_webview_window("splash"))
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(window) = primary_window(app) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_window(app: &AppHandle) {
+    if let Some(window) = primary_window(app) {
+        let _ = window.hide();
+    }
+    keep_tray_alive(app);
+}
+
+fn toggle_window(app: &AppHandle) {
+    if let Some(window) = primary_window(app) {
+        let visible = window.is_visible().unwrap_or(false);
+        let minimized = window.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            hide_window(app);
+        } else {
+            show_window(app);
+        }
+    }
+}
+
+fn keep_tray_alive(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_visible(true);
+    }
+}
+
+fn show_notification(app: &AppHandle, title: &str, body: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_focused().unwrap_or(false) {
+            return;
+        }
+    }
+    if let Err(error) = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+    {
+        eprintln!("dsh-lite: notification failed: {error}");
+    }
+}
+
+fn redact_tokens(input: &str) -> String {
+    let mut out = String::new();
+    let mut rest = input;
+    while let Some(index) = rest.find("token=") {
+        out.push_str(&rest[..index + 6]);
+        let after = &rest[index + 6..];
+        let end = after
+            .find(|c: char| c == '&' || c.is_whitespace() || c == '"' || c == '\'' || c == ')' || c == ']')
+            .unwrap_or(after.len());
+        out.push_str("<redacted>");
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn show_error(app: &AppHandle, message: &str) {
+    eprintln!("dsh-lite: {}", redact_tokens(message));
+    let target = app.get_webview_window("main").or_else(|| app.get_webview_window("splash"));
+    if let Some(window) = target {
+        let escaped = serde_json::to_string(message).unwrap_or_else(|_| "\"error\"".to_string());
+        let script = format!(
+            "document.body.innerHTML = ''; const pre = document.createElement('pre'); pre.style.cssText = 'white-space:pre-wrap;padding:24px;margin:0;min-height:100vh;background:#151517;color:#e8e8ea;font:14px monospace'; pre.textContent = {escaped}; document.body.appendChild(pre);"
+        );
+        let _ = window.eval(script);
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn append_status(app: &AppHandle, status: &Arc<Mutex<VecDeque<String>>>, line: &str) {
+    let cleaned = redact_tokens(line.trim_end());
+    if cleaned.is_empty() {
+        return;
+    }
+    let text = {
+        let mut buffer = status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if buffer.len() >= 8 {
+            buffer.pop_front();
+        }
+        buffer.push_back(cleaned);
+        buffer.iter().cloned().collect::<Vec<_>>().join("\n")
+    };
+    if let Some(window) = app.get_webview_window("splash") {
+        let script = format!(
+            "(() => {{ const el = document.getElementById('status'); if (el) el.textContent = {}; }})();",
+            serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".to_string())
+        );
+        let _ = window.eval(script);
+    }
+}
+
+fn stop_child(app: &AppHandle) {
+    let state = app.state::<ChildState>();
+    let mut guard = state
+        .child
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(mut child) = guard.take() else { return };
+
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        // Wait for the whole process group (shell -> dsh -> tool children) to
+        // drain before the Tauri process exits; a detached reaper thread would
+        // die with the app and leave the harness orphaned.
+        for _ in 0..50 {
+            let group_alive = unsafe { libc::kill(-pid, 0) } == 0;
+            if !group_alive {
+                break;
+            }
+            let _ = child.try_wait();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if unsafe { libc::kill(-pid, 0) } == 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+        let _ = child.wait();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("dsh-lite").join("config.json")
+}
+
+fn env_command() -> Option<String> {
+    std::env::var("DSH_LITE_COMMAND")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn file_config() -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(config_path()).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if value.is_object() { Some(value) } else { None }
+}
+
+fn file_command() -> Option<String> {
+    file_config()?
+        .get("command")
+        .and_then(|value| value.as_str())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn file_proxy() -> Option<String> {
+    file_config()?
+        .get("proxy")
+        .and_then(|value| value.as_str())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn configured_command() -> Option<String> {
+    env_command().or_else(file_command)
+}
+
+#[tauri::command]
+fn lite_get_settings() -> SettingsInfo {
+    let env_override = env_command().is_some();
+    let source = if env_override {
+        "env"
+    } else if file_command().is_some() {
+        "config"
+    } else {
+        "default"
+    };
+    SettingsInfo {
+        command: configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string()),
+        proxy: file_proxy().unwrap_or_default(),
+        source: source.to_string(),
+        config_path: config_path().display().to_string(),
+        default_command: DEFAULT_COMMAND.to_string(),
+        env_override,
+    }
+}
+
+#[tauri::command]
+fn lite_save_settings(command: String, proxy: String) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let command = command.trim();
+    let proxy = proxy.trim();
+    let mut document = serde_json::Map::new();
+    if !command.is_empty() {
+        document.insert("command".into(), serde_json::Value::String(command.to_string()));
+    }
+    if !proxy.is_empty() {
+        document.insert("proxy".into(), serde_json::Value::String(proxy.to_string()));
+    }
+    let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(document)).map_err(|error| error.to_string())?;
+    text.push('\n');
+    std::fs::write(&path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+#[tauri::command]
+fn lite_notify(app: AppHandle, title: Option<String>, body: String) -> Result<(), String> {
+    let title = title.unwrap_or_else(|| "DeepSeek Harness".to_string());
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn lite_restart_harness(app: AppHandle) -> Result<(), String> {
+    if !SHELL_FIRST_MODE.load(Ordering::SeqCst) {
+        return Err("restart is only available in shell-first mode".to_string());
+    }
+    // Invalidate the old harness readers, stop the old process group, then
+    // rebuild splash + harness in-process. Avoid app.restart(): the new
+    // process would race the single-instance lock owned by this one.
+    RUN_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let app_for_stop = app.clone();
+    std::thread::spawn(move || {
+        stop_child(&app_for_stop);
+        let app2 = app_for_stop.clone();
+        let _ = app_for_stop.run_on_main_thread(move || {
+            let labels: Vec<String> = app2.webview_windows().keys().cloned().collect();
+            for label in labels {
+                if let Some(window) = app2.get_webview_window(&label) {
+                    let _ = window.destroy();
+                }
+            }
+            match build_splash_window(&app2) {
+                Ok(splash) => {
+                    let _ = splash.show();
+                    let _ = splash.set_focus();
+                }
+                Err(error) => eprintln!("dsh-lite: cannot create splash window: {error}"),
+            }
+            let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let download_dir = default_download_dir(&app2);
+            let _ = std::fs::create_dir_all(&download_dir);
+            spawn_harness(&app2, allowed_origin, download_dir);
+        });
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lite_quit(app: AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    stop_child(&app);
+    app.exit(0);
+}
+
+fn node_version_at(dir: &Path) -> Option<(u32, u32, u32)> {
+    let node = if cfg!(windows) {
+        dir.join("node.exe")
+    } else {
+        dir.join("node")
+    };
+    if !node.is_file() {
+        return None;
+    }
+    let output = Command::new(&node).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text.trim().strip_prefix('v')?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn scan_bin_dirs(root: &Path, tails: &[&str], out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let mut path = entry.path();
+        for tail in tails {
+            path.push(tail);
+        }
+        out.push(path);
+    }
+}
+
+/// Find a Node.js >= 24.9 binary directory (DSH requires it). The window
+/// launches from a desktop session whose PATH may point at an older system
+/// Node; prefer a newer toolchain when one exists.
+fn find_node24_bin() -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(value) = std::env::var("DSH_LITE_NODE_BIN") {
+        if !value.trim().is_empty() {
+            dirs.push(PathBuf::from(value));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let home = PathBuf::from(home);
+        scan_bin_dirs(&home.join(".nvm/versions/node"), &["bin"], &mut dirs);
+        scan_bin_dirs(
+            &home.join(".local/share/fnm/node-versions"),
+            &["installation", "bin"],
+            &mut dirs,
+        );
+        scan_bin_dirs(&home.join(".local/share/mise/installs/node"), &["bin"], &mut dirs);
+        scan_bin_dirs(&home.join(".asdf/installs/nodejs"), &["bin"], &mut dirs);
+        dirs.push(home.join(".volta/bin"));
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join("bin"));
+    }
+    for path in ["/usr/local/bin", "/usr/bin"] {
+        dirs.push(PathBuf::from(path));
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in path_env.split(':') {
+            if !dir.is_empty() {
+                dirs.push(PathBuf::from(dir));
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut best: Option<((u32, u32, u32), PathBuf)> = None;
+    for dir in dirs {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let Some(version) = node_version_at(&dir) else {
+            continue;
+        };
+        if version >= (24, 9, 0) && best.as_ref().map_or(true, |(best_version, _)| version > *best_version) {
+            best = Some((version, dir));
+        }
+    }
+    best.map(|(_, dir)| dir)
+}
+
+fn default_download_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .download_dir()
+        .ok()
+        .or_else(|| app.path().home_dir().ok().map(|home| home.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn build_splash_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("index.html".into()))
+        .title("DeepSeek Harness")
+        .inner_size(560.0, 380.0)
+        .min_inner_size(420.0, 260.0)
+        .center()
+        .visible(false)
+        .initialization_script(SETTINGS_SCRIPT)
+        .build()
+}
+
+fn build_main_window(
+    app: &AppHandle,
+    dsh_url: Url,
+    allowed_origin: Arc<Mutex<Option<String>>>,
+    download_dir: PathBuf,
+) -> tauri::Result<tauri::WebviewWindow> {
+    if let Ok(mut slot) = allowed_origin.lock() {
+        *slot = Some(dsh_url.origin().ascii_serialization());
+    }
+    let allowed_for_nav = allowed_origin.clone();
+    let popup_app = app.clone();
+
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(dsh_url))
+        .title("DeepSeek Harness")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(800.0, 600.0)
+        .center()
+        .visible(false)
+        .initialization_script(SETTINGS_SCRIPT)
+        .on_document_title_changed(|window, title| {
+            let title = title.trim();
+            if !title.is_empty() {
+                let _ = window.set_title(title);
+            }
+        })
+        .on_navigation(move |url| {
+            if matches!(url.scheme(), "tauri" | "data" | "about" | "blob")
+                || url.host_str() == Some("tauri.localhost")
+            {
+                return true;
+            }
+            if let Ok(slot) = allowed_for_nav.lock() {
+                if let Some(origin) = slot.as_ref() {
+                    if url.origin().ascii_serialization() == *origin {
+                        return true;
+                    }
+                }
+            }
+            let _ = open::that(url.as_str());
+            false
+        })
+        .on_new_window(move |url, features| {
+            // The plain-web DSH account flow preopens an about:blank popup
+            // during the sign-in click and then navigates it to the Platform
+            // authorization URL. Keep that popup inside a related Tauri window
+            // so the page can drive it. Ordinary external target=_blank links
+            // go to the system browser.
+            if url.scheme() == "about" {
+                let label = format!("popup-{}", POPUP_COUNTER.fetch_add(1, Ordering::SeqCst));
+                println!("dsh-lite: opening auth popup window {label}");
+                let builder = WebviewWindowBuilder::new(
+                    &popup_app,
+                    label,
+                    WebviewUrl::External(url),
+                )
+                .title("DeepSeek Harness")
+                .inner_size(1000.0, 760.0)
+                .window_features(features);
+                match builder.build() {
+                    Ok(window) => NewWindowResponse::Create { window },
+                    Err(error) => {
+                        eprintln!("dsh-lite: cannot create popup window: {error}");
+                        NewWindowResponse::Deny
+                    }
+                }
+            } else {
+                println!(
+                    "dsh-lite: opening external link in system browser {}",
+                    url.origin().ascii_serialization()
+                );
+                let _ = open::that(url.as_str());
+                NewWindowResponse::<tauri::Wry>::Deny
+            }
+        })
+        .on_download(move |_webview, event| match event {
+            DownloadEvent::Requested { url, destination } => {
+                let fallback = url
+                    .path_segments()
+                    .and_then(|mut segments| segments.next_back())
+                    .filter(|segment| !segment.is_empty())
+                    .map(|segment| segment.to_string());
+                let name = destination
+                    .file_name()
+                    .map(|value| value.to_os_string())
+                    .or_else(|| fallback.map(std::ffi::OsString::from))
+                    .unwrap_or_else(|| std::ffi::OsString::from("download"));
+                let path = unique_download_path(&download_dir, &name);
+                println!("dsh-lite: download requested -> {}", path.display());
+                *destination = path;
+                true
+            }
+            DownloadEvent::Finished { url, path, success } => {
+                println!(
+                    "dsh-lite: download finished success={success} url={} path={:?}",
+                    url.origin().ascii_serialization(),
+                    path
+                );
+                true
+            }
+            _ => true,
+        })
+        .build()
+}
+
+fn spawn_harness(
+    app: &AppHandle,
+    allowed_origin: Arc<Mutex<Option<String>>>,
+    download_dir: PathBuf,
+) {
+    let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+    let node_bin = find_node24_bin();
+
+    let mut cmd = Command::new(&shell);
+    cmd.arg("-lc").arg(&command);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd.env("DSH_LITE_MANAGED_BY_SHELL", "1");
+    if let Some(node_bin) = &node_bin {
+        cmd.env("DSH_LITE_NODE_BIN", node_bin);
+    }
+    if let Some(proxy) = file_proxy() {
+        for key in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+            cmd.env(key, &proxy);
+        }
+        cmd.env("NODE_USE_ENV_PROXY", "1");
+        cmd.env("NO_PROXY", "127.0.0.1,localhost,::1");
+        cmd.env("no_proxy", "127.0.0.1,localhost,::1");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            show_error(app, &format!("Failed to start DeepSeek Harness: {error}"));
+            return;
+        }
+    };
+    let generation = RUN_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    {
+        let state = app.state::<ChildState>();
+        *state
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child);
+    }
+    println!("dsh-lite: shell-first mode, starting harness");
+
+    let ready = Arc::new(AtomicBool::new(false));
+    let last_errors = Arc::new(Mutex::new(VecDeque::<String>::new()));
+    let startup_status = Arc::new(Mutex::new(VecDeque::<String>::new()));
+
+    if let Some(stderr) = stderr {
+        let last = last_errors.clone();
+        let status = startup_status.clone();
+        let status_handle = app.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let line = redact_tokens(line.trim_end());
+                if line.is_empty() {
+                    continue;
+                }
+                eprintln!("dsh: {line}");
+                append_status(&status_handle, &status, &line);
+                if let Ok(mut buffer) = last.lock() {
+                    if buffer.len() >= 20 {
+                        buffer.pop_front();
+                    }
+                    buffer.push_back(line);
+                }
+            }
+        });
+    }
+
+    if let Some(stdout) = stdout {
+        let handle = app.clone();
+        let allowed = allowed_origin;
+        let ready_stdout = ready.clone();
+        let last = last_errors.clone();
+        let status = startup_status.clone();
+        let download_dir = download_dir.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                if RUN_GENERATION.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let Ok(line) = line else { break };
+                let trimmed = line.trim_end();
+
+                if let Some(rest) = trimmed.strip_prefix("dsh web: ") {
+                    let raw = rest.trim();
+                    if let Ok(url) = raw.parse::<Url>() {
+                        if !ready_stdout.swap(true, Ordering::SeqCst) {
+                            if let Ok(mut slot) = allowed.lock() {
+                                *slot = Some(url.origin().ascii_serialization());
+                            }
+                            println!("dsh-lite: harness ready at {}", redact_tokens(raw));
+                            let handle2 = handle.clone();
+                            let allowed2 = allowed.clone();
+                            let dd = download_dir.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                // Create the main window with the tokenized URL as
+                                // its initial navigation. Do NOT navigate there
+                                // from a loaded local splash page: WebKit then
+                                // attaches initiator/cross-site markers that DSH's
+                                // trust fence rejects, leaving the "Connect to
+                                // this Host" paste-token page.
+                                match build_main_window(&handle2, url, allowed2, dd) {
+                                    Ok(window) => {
+                                        let _ = window.show();
+                                        let _ = window.set_focus();
+                                        if let Some(splash) = handle2.get_webview_window("splash") {
+                                            let _ = splash.destroy();
+                                        }
+                                    }
+                                    Err(error) => {
+                                        show_error(
+                                            &handle2,
+                                            &format!("Failed to open harness window: {error}"),
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    continue;
+                }
+
+                if let Some(json) = trimmed.strip_prefix("dsh-lite-notify: ") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(json) {
+                        if message.get("event").and_then(|value| value.as_str()) == Some("notify") {
+                            let title = message
+                                .get("title")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("DeepSeek Harness");
+                            let body = message
+                                .get("body")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("");
+                            show_notification(&handle, title, body);
+                        }
+                    }
+                    continue;
+                }
+
+                let cleaned = redact_tokens(trimmed);
+                if !cleaned.is_empty() {
+                    println!("dsh: {cleaned}");
+                    append_status(&handle, &status, &cleaned);
+                }
+            }
+
+            std::thread::sleep(Duration::from_millis(150));
+            if QUITTING.load(Ordering::SeqCst) || RUN_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let errors: Vec<String> = last
+                .lock()
+                .map(|buffer| buffer.iter().cloned().collect())
+                .unwrap_or_default();
+            let detail = if errors.is_empty() {
+                "(no stderr output)".to_string()
+            } else {
+                errors.join("\n")
+            };
+            if ready_stdout.load(Ordering::SeqCst) {
+                show_error(
+                    &handle,
+                    &format!("DeepSeek Harness stopped unexpectedly.\n\n{detail}"),
+                );
+            } else {
+                show_error(
+                    &handle,
+                    &format!("DeepSeek Harness failed to start.\n\n{detail}"),
+                );
+            }
+        });
+    }
+}
+
+fn spawn_stdin_control_reader(handle: AppHandle) {
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if message.get("event").and_then(|value| value.as_str()) == Some("notify") {
+                let title = message
+                    .get("title")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("DeepSeek Harness");
+                let body = message.get("body").and_then(|value| value.as_str()).unwrap_or("");
+                show_notification(&handle, title, body);
+            }
+        }
+        if !QUITTING.load(Ordering::SeqCst) {
+            handle.exit(0);
+        }
+    });
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide Window", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = MenuBuilder::new(app)
+        .item(&show_hide)
+        .item(&separator)
+        .item(&quit)
+        .build()?;
+
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .unwrap_or_else(|| tauri::image::Image::new_owned(vec![0, 0, 0, 0], 1, 1));
+
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .tooltip("DeepSeek Harness")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show-hide" => toggle_window(app),
+            "quit" => {
+                QUITTING.store(true, Ordering::SeqCst);
+                stop_child(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    #[cfg(target_os = "linux")]
+    hold_gtk_application(app);
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn hold_gtk_application(app: &AppHandle) {
+    use gio::prelude::ApplicationExtManual;
+    use gtk::prelude::GtkWindowExt;
+
+    let Some(win) = primary_window(app) else { return };
+    let Ok(gtk_win) = win.gtk_window() else { return };
+    let Some(gtk_app) = gtk_win.application() else { return };
+    std::mem::forget(ApplicationExtManual::hold(&gtk_app));
+}
+
+fn unique_download_path(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let mut candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("download");
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str());
+    for index in 1..10_000 {
+        let file_name = match extension {
+            Some(extension) => format!("{stem} ({index}).{extension}"),
+            None => format!("{stem} ({index})"),
+        };
+        candidate = dir.join(file_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(name)
+}
+
+fn schedule_selftest_close(handle: AppHandle) {
+    if let Ok(ms) = std::env::var("DSH_LITE_SELFTEST_CLOSE_MS") {
+        if let Ok(ms) = ms.parse::<u64>() {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                for _ in 0..600 {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        std::thread::sleep(Duration::from_millis(ms));
+                        let _ = window.close();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        }
+    }
+    if let Ok(ms) = std::env::var("DSH_LITE_SELFTEST_CLOSE_SPLASH_MS") {
+        if let Ok(ms) = ms.parse::<u64>() {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                if let Some(window) = handle.get_webview_window("splash") {
+                    let _ = window.close();
+                }
+            });
+        }
+    }
+}
+
+fn main() {
+    let raw_external_url = std::env::var("DSH_LITE_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::args().skip(1).find(|value| !value.starts_with('-')));
+    SHELL_FIRST_MODE.store(raw_external_url.is_none(), Ordering::SeqCst);
+
+    let builder = tauri::Builder::default()
+        .manage(ChildState::default())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_window(app);
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .with_denylist(&["splash"])
+                .build(),
+        )
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            lite_get_settings,
+            lite_save_settings,
+            lite_restart_harness,
+            lite_quit,
+            lite_notify,
+        ])
+        .on_page_load(|_webview, payload| {
+            let url = payload.url();
+            println!(
+                "dsh-lite: page {:?} {}{}",
+                payload.event(),
+                url.origin().ascii_serialization(),
+                url.path()
+            );
+        })
+        .setup(move |app| {
+            let external_url: Option<Url> = raw_external_url.and_then(|raw| raw.parse().ok());
+
+            let download_dir = default_download_dir(app.handle());
+            let _ = std::fs::create_dir_all(&download_dir);
+
+            let no_tray = std::env::var("DSH_LITE_NO_TRAY")
+                .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+
+            if let Some(url) = external_url {
+                let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                let window = build_main_window(
+                    app.handle(),
+                    url,
+                    allowed_origin,
+                    download_dir,
+                )?;
+                window.show()?;
+                let _ = window.set_focus();
+
+                if !no_tray {
+                    match setup_tray(app.handle()) {
+                        Ok(()) => TRAY_AVAILABLE.store(true, Ordering::SeqCst),
+                        Err(error) => eprintln!(
+                            "dsh-lite: tray unavailable, close-to-tray disabled: {error}"
+                        ),
+                    }
+                }
+                schedule_selftest_close(app.handle().clone());
+                if std::env::var("DSH_LITE_MANAGED_BY_PLUGIN").ok().as_deref() == Some("1") {
+                    spawn_stdin_control_reader(app.handle().clone());
+                }
+            } else {
+                let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                let splash = build_splash_window(app.handle())?;
+                splash.show()?;
+                let _ = splash.set_focus();
+
+                if !no_tray {
+                    match setup_tray(app.handle()) {
+                        Ok(()) => TRAY_AVAILABLE.store(true, Ordering::SeqCst),
+                        Err(error) => eprintln!(
+                            "dsh-lite: tray unavailable, close-to-tray disabled: {error}"
+                        ),
+                    }
+                }
+                schedule_selftest_close(app.handle().clone());
+                spawn_harness(app.handle(), allowed_origin, download_dir);
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                match window.label() {
+                    "main" => {
+                        if TRAY_AVAILABLE.load(Ordering::SeqCst)
+                            && !QUITTING.load(Ordering::SeqCst)
+                        {
+                            api.prevent_close();
+                            hide_window(window.app_handle());
+                        } else {
+                            QUITTING.store(true, Ordering::SeqCst);
+                            stop_child(window.app_handle());
+                        }
+                    }
+                    "splash" => {
+                        if window.app_handle().get_webview_window("main").is_none() {
+                            QUITTING.store(true, Ordering::SeqCst);
+                            stop_child(window.app_handle());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("failed to build DSH Lite");
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            stop_child(app_handle);
+        }
+    });
+}

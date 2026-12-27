@@ -1,0 +1,22 @@
+{
+  "name": "dsh-lite-shell",
+  "version": "0.1.0",
+  "description": "Minimal DSH profile plugin that opens the served web surface in a native Tauri window.",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

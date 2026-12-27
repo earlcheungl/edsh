@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DSH Lite
+Comment=DeepSeek Harness in a native Tauri window
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true

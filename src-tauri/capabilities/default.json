@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "DSH Lite shell settings overlay: local splash plus the loopback harness origin.",
+  "windows": [
+    "main",
+    "splash"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*",
+      "http://localhost:*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "allow-lite-get-settings",
+    "allow-lite-save-settings",
+    "allow-lite-restart-harness",
+    "allow-lite-quit",
+    "allow-lite-notify"
+  ]
+}

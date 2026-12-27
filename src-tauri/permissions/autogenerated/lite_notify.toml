@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-notify"
+description = "Enables the lite_notify command without any pre-configured scope."
+commands.allow = ["lite_notify"]
+
+[[permission]]
+identifier = "deny-lite-notify"
+description = "Denies the lite_notify command without any pre-configured scope."
+commands.deny = ["lite_notify"]

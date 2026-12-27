@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-save-settings"
+description = "Enables the lite_save_settings command without any pre-configured scope."
+commands.allow = ["lite_save_settings"]
+
+[[permission]]
+identifier = "deny-lite-save-settings"
+description = "Denies the lite_save_settings command without any pre-configured scope."
+commands.deny = ["lite_save_settings"]

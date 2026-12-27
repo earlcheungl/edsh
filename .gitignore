@@ -1,0 +1,21 @@
+# Local build and tooling artifacts
+/src-tauri/target/
+/.sysroot/
+/.tools/
+/refs/
+/logs/
+/.test-home/
+/.test-xdg*/
+/.install-*/
+/node_modules/
+**/node_modules/
+*.bak-*
+
+# Tauri-generated capability schemas and ACL data
+/src-tauri/gen/
+
+# General editor and OS noise
+.DS_Store
+*.swp
+*.swo
+*~

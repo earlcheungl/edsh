@@ -1,0 +1,14 @@
+# dsh-lite-shell: the native window owns the browser handoff.
+#
+# Applied after dsh-base + dsh-web-app. The web-runtime row would otherwise
+# open the default browser; disable that and insert the native-window row.
+- id: web-runtime
+  config:
+    openBrowser: false
+    printUrl: true
+    surfaceContext: true
+
+- insert:
+    - id: dsh-lite-shell
+      name: 'dsh-lite-shell'
+      inject: [webServer]

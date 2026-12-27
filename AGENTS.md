@@ -1,0 +1,85 @@
+# Repository guidance
+
+## Project
+
+`edsh` is a Tauri v2 native shell around the official DeepSeek Harness (DSH)
+web application. The app name shown to users is DSH Lite. It does not bundle or
+modify DSH: it launches the user's configured command and hosts the resulting
+loopback web UI in the system WebView.
+
+Supported primary target: Linux desktop (GTK3 + WebKitGTK 4.1). The Tauri code
+avoids platform-specific shortcuts where possible, but install scripts and
+tray integration are Linux-focused.
+
+## Layout
+
+- `src-tauri/src/main.rs` — client lifecycle, harness process management,
+  windows, tray, downloads, navigation policy, notifications, IPC commands.
+- `src-tauri/src/settings_overlay.js` — settings control and panel injected
+  into every client window through an initialization script.
+- `src-tauri/build.rs` / `capabilities/default.json` — declare and allow only
+  the `lite_*` commands from the local splash and loopback DSH origins.
+- `plugin/` — optional DSH profile plugin (`dsh-lite-shell`) used for
+  notifications in shell-first mode and the legacy plugin/direct launcher.
+- `dist/index.html` — local splash screen.
+- `scripts/` — install and isolated test helpers.
+- `packaging/` — desktop entry and config example.
+
+## Runtime contracts
+
+- Default mode is shell-first. `DSH_LITE_URL` or a positional URL selects
+  direct/plugin mode.
+- The launcher runs the configured command via `$SHELL -lc`, with stdin
+  closed, stdout/stderr captured, a new process group, and a parent-death
+  signal. The command must print `dsh web: <url>`.
+- Create the main window with the tokenized URL as its **initial navigation**.
+  Navigating from an already-loaded local page makes WebKit attach markers
+  that DSH's trust fence rejects, producing the "Connect to this Host" page.
+- Keep the startup splash separate from the main window. Splash status updates
+  must only touch the splash page.
+- On ready, destroy splash after creating main. Every exit path must stop the
+  entire harness process group synchronously; do not replace this with a
+  detached reaper that can die with the app.
+- Notifications from the plugin are JSON on stdout with the prefix
+  `dsh-lite-notify: `. In plugin/direct mode the client reads the same shape
+  from stdin.
+- The settings overlay belongs on `document.documentElement` inside a Shadow
+  DOM so DSH page styles and body replacement cannot remove it. Keep the
+  control icon-only at the bottom-right corner.
+- Remote IPC is intentionally narrow: only settings, restart, quit, and
+  notification commands, and only for `main`/`splash` and loopback origins.
+  Never expose arbitrary commands, filesystem access, or unrestricted shell
+  capability to the web page.
+- Node discovery should prefer a supported Node ≥ 24.9 without hard-coding
+  machine-specific toolchain paths.
+
+## Development checks
+
+```bash
+node --check src-tauri/src/settings_overlay.js
+cd src-tauri && cargo fmt --check
+cd src-tauri && cargo build --release
+DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
+./scripts/run-test.sh
+```
+
+The shell test uses isolated `.test-*` directories. Both test scripts require
+a working DSH CLI (`dsh`) and may need a display/session bus. Do not test
+against the user's real `~/.dsh` unless explicitly asked.
+
+When testing settings or overlay changes, a small local loopback test page can
+inspect the injected overlay, invoke the documented `lite_*` commands, and
+verify the config file. Report which checks were actually run.
+
+## Repository rules
+
+- Use Conventional Commits. Keep titles short and explain the reason in the
+  body (wrap at 75 columns). Add an AI co-author trailer only when an AI
+  actually contributed, using the runtime-provided model identity.
+- Do not commit build outputs, downloaded references, logs, local toolchains,
+  or test homes; these are covered by `.gitignore`.
+- Never commit tokens, cookies, credentials, browser data, or user paths.
+- Do not rewrite history that has already been pushed.
+- Keep the README user-facing: final architecture, setup, behavior, and known
+  limits. Put development-only details here, not in README.
+- Preserve the MIT license and the upstream notice in `THIRD_PARTY_NOTICES.md`.
