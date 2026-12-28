@@ -6,14 +6,27 @@
     <style>
       body { margin: 0; background: #151517; color: #e8e8ea; font: 15px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; }
       main { max-width: 560px; padding: 32px; text-align: center; }
+      #notice { text-align: left; margin: 0 0 16px; padding: 10px 12px; border-left: 3px solid #d4b45a; border-radius: 4px; background: rgba(212,180,90,.12); color: #e8e2ce; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+      #notice[hidden] { display: none; }
       #status { opacity: .75; font-size: 14px; white-space: pre-wrap; text-align: left; }
     </style>
   </head>
   <body>
     <main>
       <h1>DeepSeek Harness</h1>
+      <p id="notice" hidden></p>
       <p id="status">Starting the harness…
 First run may resolve/download DSH via npm (this can take several minutes).</p>
     </main>
+    <script>
+      window.addEventListener("DOMContentLoaded", () => {
+        const notice = window.__DSH_LITE_NOTICE__;
+        if (typeof notice !== "string" || notice.trim() === "") return;
+        const element = document.getElementById("notice");
+        if (!element) return;
+        element.textContent = notice;
+        element.hidden = false;
+      });
+    </script>
   </body>
 </html>

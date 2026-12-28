@@ -22,9 +22,12 @@ tray integration are Linux-focused.
 - `src-tauri/build.rs` / `capabilities/default.json` — declare the `lite_*`
   commands and allow only them plus the notification plugin's
   permission/notify commands for the local splash and loopback DSH origins;
-  `ShareState` adds the same permissions at runtime for the active LAN origin.
+  `ShareState` adds those permissions at runtime for the active LAN origin,
+  excluding the local-only safe-mode recovery command.
 - `plugin/` — optional DSH profile plugin (`dsh-lite-shell`) used for
   notifications in shell-first mode and the legacy plugin/direct launcher.
+  Its `package.json` declares `engines.dsh` (currently
+  `>=0.4.0-rc.1 <0.5.0-0`) so DSH skips the bundle on unsupported runtimes.
 - `dist/index.html` — local splash screen.
 - `src-tauri/icons/` — original app icon; `icon.svg` is the source for the
   32/128/512 PNGs (regenerate with ImageMagick, `-depth 8 -strip`).
@@ -69,12 +72,15 @@ tray integration are Linux-focused.
   DOM so DSH page styles and body replacement cannot remove it. Keep the
   control icon-only at the bottom-right corner.
 - Remote IPC is intentionally narrow: only settings, restart, quit, download
-  reveal and notification commands (plus the notification plugin's
-  permission/notify commands), and only for `main`/`splash` and loopback
-  origins plus the active LAN origin of `main`. `lite_reveal_last_download`
-  opens only the last stored download directory; never accept a path from the
-  page. Never expose arbitrary commands, filesystem access, or unrestricted
-  shell capability to the web page.
+  reveal, notification and the local-only safe-mode recovery commands (plus
+  the notification plugin's permission/notify commands), and only for
+  `main`/`splash` and loopback origins plus the active LAN origin of `main`.
+  Keep `lite_recover_profile` local-only: remove its permission from the
+  permissions copied into the LAN capability and recheck the calling window's
+  label/origin in the Rust handler. `lite_reveal_last_download` opens only the
+  last stored download directory; never accept a path from the page. Never
+  expose arbitrary commands, filesystem access, or unrestricted shell
+  capability to the web page.
 - Settings are merged into the existing config document, so keys owned by
   other features survive a panel save. The panel owns `webNotifications`
   (the `window.dshShell.notify` toggle) and `language` (`zh` / `en`, absent =
@@ -97,9 +103,10 @@ tray integration are Linux-focused.
   IP. Store its tokenized URL only then, expose it through
   `lite_get_lan_share` with a locally generated SVG QR, and add a runtime
   Tauri capability for `http://<lan-ip>:*` on the `main` window with the same
-  permissions as `capabilities/default.json` before the window loads. Without
-  that capability the overlay IPC fails on the LAN origin. Toggling `lanShare`
-  requires a harness restart, which changes the port and token.
+  permissions as `capabilities/default.json` except the local-only safe-mode
+  recovery before the window loads. Without that capability the overlay IPC
+  fails on the LAN origin. Toggling `lanShare` requires a harness restart,
+  which changes the port and token.
 - Never log the share URL or its token; verbose harness-ready logging must stay
   redacted.
 - Self-update takes no arguments from the page: the manifest URL comes only
@@ -116,6 +123,25 @@ tray integration are Linux-focused.
   for it, shows a badge on the gear button and renders the update section in
   the settings panel. Keep the page-side update UI functional when the main
   window is served from the LAN origin.
+- Shell-first safe mode mirrors DSH Desktop's profile recovery. Back up the
+  web profile's `cordis.patch.yml` to a unique `cordis.patch.yml.bak-<unix-ms>`
+  sibling and reset `dsh.profile.bundles` to the shipped web template
+  (`@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`). Preserve dependency
+  declarations, `node_modules`, other manifest fields, the home-level patch
+  and other profiles. Keep `DEFAULT_WEB_PROFILE_BUNDLES` in sync with DSH's
+  web template. The goal is for DSH to start so the user can update, remove or
+  re-enable installed bundles from the Plugins page.
+- Auto recovery applies only to a pre-ready startup failure where DSH stderr
+  reports `dsh: startup failed:` with a failed `Package:` outside the
+  `@deepseek-ai/` scope, the failed command targets the DSH web profile and
+  does not set `DSH_HOME`, and the web profile has a non-default bundle list
+  or meaningful patch. Wait for the stderr reader to finish before deciding.
+  Other local shell-first failures show the same recovery button unless the
+  launch command overrides `DSH_HOME`; the page must say it resets the web
+  profile. Recovery stops the harness, resets the profile, shows a one-time
+  notice/native notification, and restarts in-process. Reuse an existing
+  `splash` window when rebuilding (destroying it and immediately recreating
+  the same label races); clear the notice when the main window opens.
 - On Linux startup, if desktop integration already exists, sync the installed
   hicolor PNGs from the embedded 32/128/512 icons and refresh
   `icon-theme.cache` when it is older than the icon. `scripts/install.sh`
@@ -141,6 +167,7 @@ tray integration are Linux-focused.
 node --check src-tauri/src/settings_overlay.js
 node --check plugin/lib/index.js
 cd src-tauri && cargo fmt --check
+cd src-tauri && cargo test
 cd src-tauri && cargo build --release
 DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 ./scripts/run-test.sh

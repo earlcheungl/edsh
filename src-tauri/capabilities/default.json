@@ -21,6 +21,7 @@
     "allow-lite-save-settings",
     "allow-lite-restart-harness",
     "allow-lite-quit",
+    "allow-lite-recover-profile",
     "allow-lite-notify",
     "allow-lite-reveal-last-download",
     "allow-lite-set-web-notifications",

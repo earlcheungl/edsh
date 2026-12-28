@@ -7,6 +7,7 @@ fn main() {
                 "lite_get_settings",
                 "lite_save_settings",
                 "lite_restart_harness",
+                "lite_recover_profile",
                 "lite_quit",
                 "lite_notify",
                 "lite_reveal_last_download",

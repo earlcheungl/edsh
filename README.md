@@ -19,6 +19,8 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 ## 功能
 
 - shell-first 启动：外壳负责启动、监控并回收 DSH；启动失败时在窗口内显示错误和 stderr 尾部
+- 启动失败恢复：识别第三方插件导致的 DSH 启动失败，自动或一键进入安全模式；保留已安装插件并备份 profile patch
+- 插件兼容声明：`dsh-lite-shell` 声明支持的 DSH 版本范围，不兼容时由 DSH 自动跳过，可在 Plugins 页面更新或移除
 - 启动日志实时刷新（最近 8 行，token 自动脱敏）
 - 默认终端静默：启动日志只显示在启动页；设置 `DSH_LITE_VERBOSE=1` 可在终端输出完整诊断日志
 - 自动完成 DSH 的 token 验证，不显示要求粘贴连接地址的页面
@@ -195,9 +197,10 @@ nvm、fnm、mise、asdf、Volta、常见 bin 目录及 `PATH`），并把找到�
 `NODE_USE_ENV_PROXY=1` 注入 DSH 进程；`NO_PROXY` / `no_proxy` 排除回环地址。
 
 配置文件与页面共享一个受控的 Tauri IPC 面：仅 `main`、`splash` 窗口以及
-`http://127.0.0.1:*`、`http://localhost:*` 页面可调用设置、重启、退出、通知与下载提示相关的
-`lite_*` 命令，以及通知插件自身的权限/通知命令。开启局域网分享时，外壳会在运行时为当前
-`http://<局域网 IPv4>:*` 的 `main` 窗口追加同等权限；不暴露任意 shell 接口。
+`http://127.0.0.1:*`、`http://localhost:*` 页面可调用设置、重启、退出、通知、下载提示以及
+安全模式恢复相关的 `lite_*` 命令，以及通知插件自身的权限/通知命令；其中安全模式恢复只允许
+本机窗口。开启局域网分享时，外壳会在运行时为当前 `http://<局域网 IPv4>:*` 的 `main` 窗口
+追加同等权限，但不包括安全模式恢复；不暴露任意 shell 接口。
 
 ## 启动、退出与兼容模式
 
@@ -224,6 +227,32 @@ shell-first 下外壳设置 `DSH_LITE_MANAGED_BY_SHELL=1`；已安装的插件�
 agent 完成、错误和提问事件，把 `dsh-lite-notify: {...}` 写到 stdout 交给外壳显示系统通知。
 使用未安装插件的 profile 时，仅缺少这些通知，不影响启动和界面。
 
+## 启动失败与安全模式
+
+DSH 在加载 profile 时会先检查插件包声明的 DSH 版本要求（`engines.dsh` 或 DSH 的
+peerDependencies）。不兼容的 bundle 会被跳过，通常不会让整个启动失败；`dsh-lite-shell`
+插件声明支持 DSH 0.4.x，在支持范围之外的 DSH 上会被自动跳过。此时 shell-first 仍可使用，
+只是 agent 事件通知会暂时缺失；旧插件直启模式需要更新或移除插件后才能使用。
+
+如果 DSH 仍因插件或 profile 配置而无法启动：
+
+- 当 DSH 的启动错误列出第三方插件、启动命令使用 `web` profile，且 web profile 存在额外的
+  bundle 或 patch 配置时，DSH Lite 会自动进入一次安全模式并重启。
+- 其他 shell-first 失败（包括运行中意外退出）会在错误页显示“禁用额外插件、备份 profile patch
+  并重启”按钮；该按钮会重置 `web` profile，并且只在由 `main` / `splash` 本机窗口打开错误页时显示。
+
+安全模式会：
+
+- 把 `$DSH_HOME/profiles/web` 的 `dsh.profile.bundles` 恢复为 DSH 默认的
+  `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app`；
+- 把该 profile 的 `cordis.patch.yml` 备份为同目录的 `cordis.patch.yml.bak-<时间戳>`，然后移除当前 patch；
+- 保留已安装的插件包、`node_modules`、依赖声明和其他 profile 文件，不删除插件；
+- 只处理 `web` profile；`$DSH_HOME/cordis.patch.yml` 和其他 profile 不受影响。
+
+重启后，在 DSH 的 **Plugins** 页面可以看到仍已安装但未启用的插件，更新、移除或重新启用
+它们即可。如果启动命令自行覆盖了 `DSH_HOME`，外壳无法判断要恢复哪个 profile，因此不会提供
+安全模式恢复。
+
 ## 测试
 
 测试使用隔离的 `DSH_HOME` 和 XDG 目录，不触碰真实 `~/.dsh`。先准备可用的 `dsh` CLI：
@@ -234,6 +263,9 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 
 # 插件直启兼容模式
 ./scripts/run-test.sh
+
+# Rust 单元测试（命令识别、profile 恢复、权限过滤等）
+(cd src-tauri && cargo test)
 ```
 
 可选环境变量：`DSH_LITE_NO_TRAY=1`、`DSH_LITE_SELFTEST_CLOSE_MS=<ms>`（等待主窗口后关闭）、
@@ -246,6 +278,7 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 - 未实现剪贴板图片粘贴、AppImage/Flatpak/发行版包和代码签名
 - 点击通知会唤回窗口并回调页面，但具体会话跳转需要页面监听 `onNotificationClick` 后自行实现
 - 局域网分享仅支持 shell-first 模式，需要支持 `--host` / `--trusted-host` 的 DSH CLI
+- 安全模式恢复只针对 `web` profile；不会清除 `$DSH_HOME/cordis.patch.yml`，也不会自动升级或删除插件
 - 应用更新默认没有发布源，且当前只支持替换独立可执行文件（Unix）；发布清单需使用 HTTPS 和 SHA-256
 - 未实现双应用分屏、应用图标切换，以及 macOS 专属的透明度/置顶/菜单栏功能
 - 外观由系统 GTK/WebKit 主题决定，不内置主题切换

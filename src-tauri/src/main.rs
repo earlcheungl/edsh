@@ -25,6 +25,8 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static SHELL_FIRST_MODE: AtomicBool = AtomicBool::new(false);
 static RUN_GENERATION: AtomicUsize = AtomicUsize::new(0);
+static RECOVERY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static RECOVERY_NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
 const SETTINGS_SCRIPT: &str = include_str!("settings_overlay.js");
 const WEB_NOTIFICATIONS_KEY: &str = "webNotifications";
@@ -48,6 +50,13 @@ const APP_ID: &str = "dev.ecl.dsh-lite";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const UPDATE_CHECK_SECONDS: u64 = 24 * 60 * 60;
+/// Shipped `web` profile bundle list. Extra installed bundles stay as profile
+/// dependencies so the Plugins page can re-enable or update them after recovery.
+const DEFAULT_WEB_PROFILE_BUNDLES: [&str; 2] = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
+const PROFILE_PATCH_FILENAME: &str = "cordis.patch.yml";
+/// The safe-mode recovery action must stay local-only: the LAN capability filter
+/// in `shell_permissions` removes this permission.
+const RECOVERY_PERMISSION: &str = "allow-lite-recover-profile";
 const USER_AGENT: &str = concat!("DSH-Lite/", env!("CARGO_PKG_VERSION"));
 const APP_ICON_32: &[u8] = include_bytes!("../icons/32x32.png");
 const APP_ICON_128: &[u8] = include_bytes!("../icons/128x128.png");
@@ -577,6 +586,7 @@ fn shell_permissions() -> Vec<String> {
             permissions
                 .into_iter()
                 .filter_map(|permission| permission.as_str().map(str::to_string))
+                .filter(|permission| permission != RECOVERY_PERMISSION)
                 .collect()
         })
         .unwrap_or_default()
@@ -1451,18 +1461,158 @@ fn redact_tokens(input: &str) -> String {
     out
 }
 
+fn js_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn is_local_app_window(window: &tauri::WebviewWindow) -> bool {
+    if window.label() == "splash" {
+        return true;
+    }
+    if window.label() != "main" {
+        return false;
+    }
+    let Ok(url) = window.url() else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct StartupSignals {
+    startup_failed: bool,
+    failed_packages: Vec<String>,
+    done: bool,
+}
+
+fn observe_startup_line(signals: &Arc<Mutex<StartupSignals>>, line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Ok(mut signals) = signals.lock() else {
+        return;
+    };
+    if trimmed.starts_with("dsh: startup failed:") {
+        signals.startup_failed = true;
+        return;
+    }
+    if !signals.startup_failed {
+        return;
+    }
+    let Some(package) = trimmed.strip_prefix("Package: ") else {
+        return;
+    };
+    let package = package.trim();
+    if package.is_empty()
+        || signals.failed_packages.len() >= 64
+        || signals.failed_packages.iter().any(|existing| existing == package)
+    {
+        return;
+    }
+    signals.failed_packages.push(package.to_string());
+}
+
+fn wait_for_startup_signals(
+    signals: &Arc<Mutex<StartupSignals>>,
+    timeout: Duration,
+) -> StartupSignals {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let snapshot = {
+            let signals = signals
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            signals.clone()
+        };
+        if snapshot.done || Instant::now() >= deadline {
+            return snapshot;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn should_auto_recover(signals: &StartupSignals, failed_command: &str) -> bool {
+    signals.done
+        && signals.startup_failed
+        && signals
+            .failed_packages
+            .iter()
+            .any(|package| is_third_party_package(package))
+        && !command_sets_dsh_home(failed_command)
+        && command_targets_web_profile(failed_command)
+}
+
+fn error_page_script(
+    message: &str,
+    notice: Option<&str>,
+    recovery: Option<&RecoveryUiText>,
+) -> String {
+    let mut script = String::from("(() => {\n");
+    script.push_str("document.body.style.cssText = 'display:block;margin:0;background:#151517;color:#e8e8ea;';\n");
+    script.push_str("document.body.innerHTML = '';\n");
+    script.push_str("const wrap = document.createElement('div');\n");
+    script.push_str("wrap.style.cssText = 'box-sizing:border-box;min-height:100vh;padding:24px;background:#151517;color:#e8e8ea;';\n");
+    if let Some(notice) = notice {
+        script.push_str(&format!(
+            "const notice = document.createElement('p'); notice.style.cssText = 'max-width:900px;margin:0 0 14px;padding:10px 12px;border-left:3px solid #d4b45a;background:rgba(212,180,90,.12);color:#e8e2ce;font:13px system-ui,sans-serif;line-height:1.5;white-space:pre-wrap;'; notice.textContent = {}; wrap.appendChild(notice);\n",
+            js_string(notice)
+        ));
+    }
+    script.push_str(&format!(
+        "const pre = document.createElement('pre'); pre.style.cssText = 'white-space:pre-wrap;margin:0 0 16px;font:14px monospace;'; pre.textContent = {}; wrap.appendChild(pre);\n",
+        js_string(message)
+    ));
+    if let Some(recovery) = recovery {
+        script.push_str(&format!(
+            "const note = document.createElement('p'); note.style.cssText = 'max-width:900px;margin:0 0 12px;color:#c8c8ce;font:14px system-ui,sans-serif;line-height:1.5;white-space:pre-wrap;'; note.textContent = {}; wrap.appendChild(note);\n",
+            js_string(&recovery.note)
+        ));
+        script.push_str(&format!(
+            "const btn = document.createElement('button'); btn.id = 'dsh-lite-recover'; btn.type = 'button'; btn.textContent = {}; btn.style.cssText = 'padding:8px 14px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:#24242b;color:#eee;font:14px system-ui,sans-serif;cursor:pointer;'; wrap.appendChild(btn);\n",
+            js_string(&recovery.button)
+        ));
+        script.push_str("const status = document.createElement('div'); status.id = 'dsh-lite-recover-status'; status.style.cssText = 'margin-top:10px;color:#c8c8ce;font:13px system-ui,sans-serif;white-space:pre-wrap;'; wrap.appendChild(status);\n");
+        script.push_str(&format!(
+            "btn.addEventListener('click', () => {{ const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke; if (!invoke) {{ status.textContent = {}; return; }} btn.disabled = true; status.textContent = {}; invoke('lite_recover_profile').catch((error) => {{ btn.disabled = false; status.textContent = {} + error; }}); }});\n",
+            js_string(&recovery.unavailable),
+            js_string(&recovery.starting),
+            js_string(&recovery.failed_prefix)
+        ));
+    }
+    script.push_str("document.body.appendChild(wrap);\n})();");
+    script
+}
+
 fn show_error(app: &AppHandle, message: &str) {
+    show_error_with_recovery(app, message, false);
+}
+
+fn show_error_with_recovery(app: &AppHandle, message: &str, detected_plugin_failure: bool) {
     eprintln!("dsh-lite: {}", redact_tokens(message));
     let target = app.get_webview_window("main").or_else(|| app.get_webview_window("splash"));
-    if let Some(window) = target {
-        let escaped = serde_json::to_string(message).unwrap_or_else(|_| "\"error\"".to_string());
-        let script = format!(
-            "document.body.innerHTML = ''; const pre = document.createElement('pre'); pre.style.cssText = 'white-space:pre-wrap;padding:24px;margin:0;min-height:100vh;background:#151517;color:#e8e8ea;font:14px monospace'; pre.textContent = {escaped}; document.body.appendChild(pre);"
-        );
-        let _ = window.eval(script);
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    let Some(window) = target else {
+        return;
+    };
+    let recovery_enabled = SHELL_FIRST_MODE.load(Ordering::SeqCst)
+        && !command_sets_dsh_home(&base_launch_command())
+        && is_local_app_window(&window)
+        && web_profile_dir().is_some();
+    let recovery_ui = if recovery_enabled {
+        Some(recovery_ui_text(detected_plugin_failure))
+    } else {
+        None
+    };
+    let notice = recovery_notice();
+    let script = error_page_script(message, notice.as_deref(), recovery_ui.as_ref());
+    let _ = window.eval(script);
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 fn append_status(app: &AppHandle, status: &Arc<Mutex<VecDeque<String>>>, line: &str) {
@@ -1574,6 +1724,416 @@ fn configured_command() -> Option<String> {
             command
         }
     })
+}
+
+fn base_launch_command() -> String {
+    configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string())
+}
+
+fn command_sets_dsh_home(command: &str) -> bool {
+    command.contains("DSH_HOME=")
+}
+
+fn command_targets_web_profile(command: &str) -> bool {
+    let mut saw_dsh = false;
+    let mut expects_profile = false;
+    for raw in command.split_whitespace() {
+        let token = raw.trim_matches(|character: char| {
+            matches!(
+                character,
+                '\'' | '"' | ';' | '&' | '|' | '(' | ')' | '{' | '}' | ','
+            )
+        });
+        if token.is_empty() {
+            continue;
+        }
+        if expects_profile {
+            if token == "web" {
+                return true;
+            }
+            expects_profile = false;
+        }
+        if token == "--profile" {
+            expects_profile = true;
+            continue;
+        }
+        if let Some(value) = token.strip_prefix("--profile=") {
+            if value == "web" {
+                return true;
+            }
+            continue;
+        }
+        if token.contains("dsh") {
+            saw_dsh = true;
+        }
+        if saw_dsh && token == "web" {
+            return true;
+        }
+    }
+    false
+}
+
+fn dsh_home_from_env() -> Option<PathBuf> {
+    if let Ok(value) = std::env::var("DSH_HOME") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(PathBuf::from(value));
+        }
+    }
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+    } else {
+        std::env::var_os("HOME")
+    }?;
+    Some(PathBuf::from(home).join(".dsh"))
+}
+
+fn web_profile_dir() -> Option<PathBuf> {
+    Some(dsh_home_from_env()?.join("profiles").join("web"))
+}
+
+fn is_third_party_package(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && !name.starts_with("@deepseek-ai/")
+}
+
+#[derive(Debug)]
+struct ProfileRecoveryPlan {
+    manifest: Option<serde_json::Value>,
+    bundles_match_default: bool,
+    extra_bundles: Vec<String>,
+    patch_exists: bool,
+    needs_recovery: bool,
+}
+
+#[derive(Debug)]
+struct RecoveryOutcome {
+    backup: Option<PathBuf>,
+    bundles_changed: bool,
+    removed_bundles: Vec<String>,
+}
+
+fn profile_bundles(manifest: &serde_json::Value) -> Result<Vec<String>, String> {
+    let Some(dsh) = manifest.get("dsh") else {
+        return Ok(Vec::new());
+    };
+    let Some(dsh) = dsh.as_object() else {
+        return Err("profile manifest \"dsh\" must be an object".to_string());
+    };
+    let Some(profile) = dsh.get("profile") else {
+        return Ok(Vec::new());
+    };
+    let Some(profile) = profile.as_object() else {
+        return Err("profile manifest \"dsh.profile\" must be an object".to_string());
+    };
+    let Some(bundles) = profile.get("bundles") else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = bundles.as_array() else {
+        return Err("profile manifest \"dsh.profile.bundles\" must be an array".to_string());
+    };
+    let mut result = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(name) = item.as_str() else {
+            return Err(format!(
+                "profile manifest \"dsh.profile.bundles[{index}]\" must be a string"
+            ));
+        };
+        result.push(name.to_string());
+    }
+    Ok(result)
+}
+
+fn patch_has_meaningful_content(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return true;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut meaningful = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    match meaningful.next() {
+        None => false,
+        Some("[]") if meaningful.next().is_none() => false,
+        Some(_) => true,
+    }
+}
+
+fn inspect_profile(profile_dir: &Path) -> Result<ProfileRecoveryPlan, String> {
+    let manifest_path = profile_dir.join("package.json");
+    let manifest_exists = std::fs::symlink_metadata(&manifest_path).is_ok();
+    let (manifest, bundles) = if manifest_exists {
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| format!("{} is not valid JSON: {error}", manifest_path.display()))?;
+        if !value.is_object() {
+            return Err(format!(
+                "{} must contain a JSON object",
+                manifest_path.display()
+            ));
+        }
+        let bundles = profile_bundles(&value)
+            .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
+        (Some(value), bundles)
+    } else {
+        (None, Vec::new())
+    };
+    let bundles_match_default = manifest.is_none()
+        || (bundles.len() == DEFAULT_WEB_PROFILE_BUNDLES.len()
+            && bundles
+                .iter()
+                .zip(DEFAULT_WEB_PROFILE_BUNDLES.iter())
+                .all(|(current, expected)| current == expected));
+    let mut extra_bundles = Vec::new();
+    for name in &bundles {
+        if !DEFAULT_WEB_PROFILE_BUNDLES.contains(&name.as_str()) && !extra_bundles.contains(name) {
+            extra_bundles.push(name.clone());
+        }
+    }
+    let patch_path = profile_dir.join(PROFILE_PATCH_FILENAME);
+    let patch_exists = std::fs::symlink_metadata(&patch_path).is_ok();
+    let patch_has_content = patch_exists && patch_has_meaningful_content(&patch_path);
+    Ok(ProfileRecoveryPlan {
+        manifest,
+        bundles_match_default,
+        extra_bundles,
+        patch_exists,
+        needs_recovery: !bundles_match_default || patch_has_content,
+    })
+}
+
+fn set_default_web_bundles(manifest: &mut serde_json::Value) -> Result<(), String> {
+    let root = manifest
+        .as_object_mut()
+        .ok_or_else(|| "profile package.json must be a JSON object".to_string())?;
+    let dsh = root
+        .entry("dsh".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let dsh = dsh
+        .as_object_mut()
+        .ok_or_else(|| "profile package.json \"dsh\" must be an object".to_string())?;
+    let profile = dsh
+        .entry("profile".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let profile = profile
+        .as_object_mut()
+        .ok_or_else(|| "profile package.json \"dsh.profile\" must be an object".to_string())?;
+    let bundles = DEFAULT_WEB_PROFILE_BUNDLES
+        .iter()
+        .map(|name| serde_json::Value::String((*name).to_string()))
+        .collect();
+    profile.insert("bundles".to_string(), serde_json::Value::Array(bundles));
+    Ok(())
+}
+
+fn write_manifest_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("cannot determine the directory of {}", path.display()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("cannot create a temporary profile manifest: {error}"))?;
+    let mut data = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("cannot serialize the profile manifest: {error}"))?;
+    data.push(b'\n');
+    temp.write_all(&data)
+        .map_err(|error| format!("cannot write the temporary profile manifest: {error}"))?;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let _ = temp.as_file().set_permissions(metadata.permissions());
+    }
+    temp.persist(path).map_err(|error| {
+        format!(
+            "cannot replace the profile manifest {}: {}",
+            path.display(),
+            error.error
+        )
+    })?;
+    Ok(())
+}
+
+fn backup_profile_patch(profile_dir: &Path) -> Result<PathBuf, String> {
+    let patch_path = profile_dir.join(PROFILE_PATCH_FILENAME);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let base = format!("{PROFILE_PATCH_FILENAME}.bak-{stamp}");
+    let mut backup = profile_dir.join(&base);
+    let mut ordinal = 0;
+    while backup.exists() {
+        ordinal += 1;
+        backup = profile_dir.join(format!("{base}-{ordinal}"));
+    }
+    std::fs::rename(&patch_path, &backup)
+        .map_err(|error| format!("cannot back up {}: {error}", patch_path.display()))?;
+    Ok(backup)
+}
+
+fn recover_profile_dir(profile_dir: &Path) -> Result<RecoveryOutcome, String> {
+    let plan = inspect_profile(profile_dir)?;
+    let backup = if plan.patch_exists {
+        Some(backup_profile_patch(profile_dir)?)
+    } else {
+        None
+    };
+    let mut bundles_changed = false;
+    if let Some(mut manifest) = plan.manifest {
+        if !plan.bundles_match_default {
+            set_default_web_bundles(&mut manifest)?;
+            write_manifest_atomic(&profile_dir.join("package.json"), &manifest)?;
+            bundles_changed = true;
+        }
+    }
+    Ok(RecoveryOutcome {
+        backup,
+        bundles_changed,
+        removed_bundles: plan.extra_bundles,
+    })
+}
+
+fn recover_web_profile() -> Result<RecoveryOutcome, String> {
+    let profile_dir =
+        web_profile_dir().ok_or_else(|| "cannot resolve DSH_HOME".to_string())?;
+    recover_profile_dir(&profile_dir)
+}
+
+fn web_profile_has_recovery_work() -> bool {
+    web_profile_dir()
+        .and_then(|profile_dir| inspect_profile(&profile_dir).ok())
+        .map(|plan| plan.needs_recovery)
+        .unwrap_or(false)
+}
+
+fn set_recovery_notice(notice: Option<String>) {
+    *RECOVERY_NOTICE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = notice;
+}
+
+fn recovery_notice() -> Option<String> {
+    RECOVERY_NOTICE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+fn recovery_outcome_text(outcome: &RecoveryOutcome, automatic: bool) -> String {
+    let chinese = effective_language() == "zh";
+    let mut parts = Vec::new();
+    if automatic {
+        parts.push(if chinese {
+            "检测到第三方插件启动失败，已自动进入安全模式。".to_string()
+        } else {
+            "A third-party plugin failed during startup; safe mode was started automatically."
+                .to_string()
+        });
+    } else {
+        parts.push(if chinese {
+            "已以安全模式重启。".to_string()
+        } else {
+            "Restarted in safe mode.".to_string()
+        });
+    }
+    if !outcome.removed_bundles.is_empty() {
+        let mut listed = outcome
+            .removed_bundles
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        if outcome.removed_bundles.len() > 3 {
+            listed.push_str(if chinese { " 等" } else { ", …" });
+        }
+        parts.push(if chinese {
+            format!("web profile 的额外插件已禁用：{listed}。")
+        } else {
+            format!("Extra web-profile plugins were disabled: {listed}.")
+        });
+    } else if outcome.bundles_changed {
+        parts.push(if chinese {
+            "web profile 的插件列表已恢复为 DSH 默认设置。".to_string()
+        } else {
+            "The web profile's bundle list was restored to DSH's default.".to_string()
+        });
+    }
+    if let Some(backup) = &outcome.backup {
+        let name = backup
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("cordis.patch.yml.bak");
+        parts.push(if chinese {
+            format!("原 profile patch 已备份为 {name}。")
+        } else {
+            format!("The previous profile patch was backed up as {name}.")
+        });
+    }
+    if !outcome.bundles_changed && outcome.backup.is_none() {
+        parts.push(if chinese {
+            "web profile 没有需要清理的额外插件或 patch。".to_string()
+        } else {
+            "The web profile had no extra plugins or patch to reset.".to_string()
+        });
+    }
+    parts.push(if chinese {
+        "启动后可在 DSH 的 Plugins 页面重新启用或更新插件。".to_string()
+    } else {
+        "After startup, re-enable or update plugins from DSH's Plugins page.".to_string()
+    });
+    parts.join(" ")
+}
+
+fn recovery_notification_title(automatic: bool) -> String {
+    let chinese = effective_language() == "zh";
+    match (automatic, chinese) {
+        (true, true) => "DSH Lite 已自动进入安全模式".to_string(),
+        (true, false) => "DSH Lite started in safe mode automatically".to_string(),
+        (false, true) => "DSH Lite 已进入安全模式".to_string(),
+        (false, false) => "DSH Lite started in safe mode".to_string(),
+    }
+}
+
+#[derive(Debug)]
+struct RecoveryUiText {
+    note: String,
+    button: String,
+    starting: String,
+    failed_prefix: String,
+    unavailable: String,
+}
+
+fn recovery_ui_text(detected_plugin_failure: bool) -> RecoveryUiText {
+    let chinese = effective_language() == "zh";
+    let note = match (chinese, detected_plugin_failure) {
+        (true, true) => "DSH 启动时报告了插件或 profile 配置问题。安全模式会重置 web profile 的插件列表、禁用额外插件（保留已安装包），并把当前 profile patch 备份到同目录。启动后可在 DSH 的 Plugins 页面重新启用或更新插件。",
+        (true, false) => "如果启动失败与插件或 DSH profile 配置有关，可以用安全模式重启：重置 web profile 的插件列表、禁用额外插件（保留已安装包），并把当前 profile patch 备份到同目录。启动后可在 DSH 的 Plugins 页面重新启用或更新插件。",
+        (false, true) => "DSH reported a plugin or profile configuration problem during startup. Safe mode restores the web profile's default bundle list, disables extra plugins (keeping installed packages), and backs up the current profile patch next to it. After startup, re-enable or update plugins from DSH's Plugins page.",
+        (false, false) => "If a plugin or DSH profile configuration is preventing startup, restart in safe mode: it restores the web profile's default bundle list, disables extra plugins (keeping installed packages), and backs up the current profile patch next to it. After startup, re-enable or update plugins from DSH's Plugins page.",
+    };
+    RecoveryUiText {
+        note: note.to_string(),
+        button: if chinese {
+            "禁用额外插件、备份 profile patch 并重启".to_string()
+        } else {
+            "Disable extra plugins, back up profile patch, and restart".to_string()
+        },
+        starting: if chinese {
+            "正在进入安全模式…".to_string()
+        } else {
+            "Restarting in safe mode…".to_string()
+        },
+        failed_prefix: if chinese {
+            "安全模式恢复失败：".to_string()
+        } else {
+            "Safe-mode recovery failed: ".to_string()
+        },
+        unavailable: if chinese {
+            "无法调用应用接口。".to_string()
+        } else {
+            "The application API is unavailable.".to_string()
+        },
+    }
 }
 
 fn write_config_document(
@@ -1788,11 +2348,106 @@ fn lite_reveal_last_download(app: AppHandle) -> Result<(), String> {
     open::that(&folder).map_err(|error| format!("cannot open {}: {error}", folder.display()))
 }
 
+/// Rebuild the shell-first splash and launch the harness. Must run on the main
+/// thread, after the previous harness has stopped.
+fn rebuild_shell_first(app: &AppHandle, notice: Option<String>) {
+    let existing_splash = app.get_webview_window("splash");
+    let labels: Vec<String> = app.webview_windows().keys().cloned().collect();
+    for label in labels {
+        if label == "splash" {
+            continue;
+        }
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+    }
+    if let Some(splash) = existing_splash {
+        reset_splash_page(&splash, notice.as_deref());
+        if notice.is_some() {
+            let _ = splash.set_size(tauri::Size::Logical(tauri::LogicalSize::new(640.0, 520.0)));
+        }
+        let _ = splash.show();
+        let _ = splash.set_focus();
+    } else {
+        match build_splash_window(app, notice.as_deref()) {
+            Ok(splash) => {
+                let _ = splash.show();
+                let _ = splash.set_focus();
+            }
+            Err(error) => eprintln!("dsh-lite: cannot create splash window: {error}"),
+        }
+    }
+    let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let download_dir = default_download_dir(app);
+    let _ = std::fs::create_dir_all(&download_dir);
+    spawn_harness(app, allowed_origin, download_dir);
+}
+
+fn start_web_profile_recovery(app: AppHandle, automatic: bool) -> Result<(), String> {
+    if !SHELL_FIRST_MODE.load(Ordering::SeqCst) {
+        return Err("safe-mode recovery is only available in shell-first mode".to_string());
+    }
+    if RECOVERY_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("a safe-mode recovery is already in progress".to_string());
+    }
+    RUN_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let app_for_stop = app.clone();
+    std::thread::spawn(move || {
+        stop_child(&app_for_stop);
+        if QUITTING.load(Ordering::SeqCst) {
+            RECOVERY_IN_PROGRESS.store(false, Ordering::SeqCst);
+            return;
+        }
+        match recover_web_profile() {
+            Ok(outcome) => {
+                let notice = recovery_outcome_text(&outcome, automatic);
+                eprintln!("dsh-lite: safe mode: {}", notice);
+                set_recovery_notice(Some(notice.clone()));
+                if !QUITTING.load(Ordering::SeqCst) {
+                    let title = recovery_notification_title(automatic);
+                    if let Err(error) =
+                        show_notification_now(&app_for_stop, &title, &notice, None)
+                    {
+                        eprintln!("dsh-lite: recovery notification failed: {error}");
+                    }
+                }
+                let app2 = app_for_stop.clone();
+                let notice_for_splash = notice;
+                let scheduled = app_for_stop.run_on_main_thread(move || {
+                    if QUITTING.load(Ordering::SeqCst) {
+                        RECOVERY_IN_PROGRESS.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    rebuild_shell_first(&app2, Some(notice_for_splash));
+                    RECOVERY_IN_PROGRESS.store(false, Ordering::SeqCst);
+                });
+                if scheduled.is_err() {
+                    RECOVERY_IN_PROGRESS.store(false, Ordering::SeqCst);
+                }
+            }
+            Err(error) => {
+                set_recovery_notice(None);
+                RECOVERY_IN_PROGRESS.store(false, Ordering::SeqCst);
+                show_error_with_recovery(
+                    &app_for_stop,
+                    &format!("Safe-mode recovery failed: {error}"),
+                    false,
+                );
+            }
+        }
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn lite_restart_harness(app: AppHandle) -> Result<(), String> {
     if !SHELL_FIRST_MODE.load(Ordering::SeqCst) {
         return Err("restart is only available in shell-first mode".to_string());
     }
+    set_recovery_notice(None);
     // Invalidate the old harness readers, stop the old process group, then
     // rebuild splash + harness in-process. Avoid app.restart(): the new
     // process would race the single-instance lock owned by this one.
@@ -1802,26 +2457,41 @@ fn lite_restart_harness(app: AppHandle) -> Result<(), String> {
         stop_child(&app_for_stop);
         let app2 = app_for_stop.clone();
         let _ = app_for_stop.run_on_main_thread(move || {
-            let labels: Vec<String> = app2.webview_windows().keys().cloned().collect();
-            for label in labels {
-                if let Some(window) = app2.get_webview_window(&label) {
-                    let _ = window.destroy();
-                }
+            if QUITTING.load(Ordering::SeqCst) {
+                return;
             }
-            match build_splash_window(&app2) {
-                Ok(splash) => {
-                    let _ = splash.show();
-                    let _ = splash.set_focus();
-                }
-                Err(error) => eprintln!("dsh-lite: cannot create splash window: {error}"),
-            }
-            let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-            let download_dir = default_download_dir(&app2);
-            let _ = std::fs::create_dir_all(&download_dir);
-            spawn_harness(&app2, allowed_origin, download_dir);
+            rebuild_shell_first(&app2, None);
         });
     });
     Ok(())
+}
+
+#[tauri::command]
+fn lite_recover_profile(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    if !SHELL_FIRST_MODE.load(Ordering::SeqCst) {
+        return Err("safe-mode recovery is only available in shell-first mode".to_string());
+    }
+    if QUITTING.load(Ordering::SeqCst) {
+        return Err("the application is quitting".to_string());
+    }
+    if !is_local_app_window(&window) {
+        return Err(
+            "safe-mode recovery is only available from the local application window".to_string(),
+        );
+    }
+    if command_sets_dsh_home(&base_launch_command()) {
+        return Err(
+            "the launch command overrides DSH_HOME; refusing to reset an unknown profile"
+                .to_string(),
+        );
+    }
+    if web_profile_dir().is_none() {
+        return Err("cannot resolve DSH_HOME".to_string());
+    }
+    start_web_profile_recovery(app, false)
 }
 
 #[tauri::command]
@@ -1928,15 +2598,46 @@ fn default_download_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn build_splash_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("index.html".into()))
+fn reset_splash_page_script(notice: Option<&str>) -> String {
+    let notice_json = notice.map(js_string).unwrap_or_else(|| "null".to_string());
+    let mut script = String::from("(() => {\n");
+    script.push_str("document.body.style.cssText = '';\n");
+    script.push_str("document.body.innerHTML = '';\n");
+    script.push_str("const main = document.createElement('main');\n");
+    script.push_str("const heading = document.createElement('h1'); heading.textContent = 'DeepSeek Harness'; main.appendChild(heading);\n");
+    script.push_str(&format!("const notice = {notice_json};\n"));
+    script.push_str("if (typeof notice === 'string' && notice.trim() !== '') { const p = document.createElement('p'); p.id = 'notice'; p.textContent = notice; main.appendChild(p); }\n");
+    script.push_str("const status = document.createElement('p'); status.id = 'status'; status.textContent = 'Starting the harness…\\nFirst run may resolve/download DSH via npm (this can take several minutes).'; main.appendChild(status);\n");
+    script.push_str("document.body.appendChild(main);\n})();");
+    script
+}
+
+fn reset_splash_page(window: &tauri::WebviewWindow, notice: Option<&str>) {
+    let _ = window.eval(reset_splash_page_script(notice));
+}
+
+fn build_splash_window(
+    app: &AppHandle,
+    notice: Option<&str>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let (width, height) = if notice.is_some() {
+        (640.0, 520.0)
+    } else {
+        (560.0, 380.0)
+    };
+    let mut builder = WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("index.html".into()))
         .title("DeepSeek Harness")
-        .inner_size(560.0, 380.0)
+        .inner_size(width, height)
         .min_inner_size(420.0, 260.0)
         .center()
-        .visible(false)
-        .initialization_script(SETTINGS_SCRIPT)
-        .build()
+        .visible(false);
+    if let Some(notice) = notice {
+        builder = builder.initialization_script(format!(
+            "window.__DSH_LITE_NOTICE__ = {};",
+            js_string(notice)
+        ));
+    }
+    builder.initialization_script(SETTINGS_SCRIPT).build()
 }
 
 fn build_main_window(
@@ -2080,7 +2781,8 @@ fn spawn_harness(
     allowed_origin: Arc<Mutex<Option<String>>>,
     download_dir: PathBuf,
 ) {
-    let configured = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
+    let configured = base_launch_command();
+    let configured_for_recovery = configured.clone();
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let node_bin = find_node24_bin();
     let lan_ip = if lan_share_enabled() {
@@ -2177,14 +2879,20 @@ fn spawn_harness(
     let ready = Arc::new(AtomicBool::new(false));
     let last_errors = Arc::new(Mutex::new(VecDeque::<String>::new()));
     let startup_status = Arc::new(Mutex::new(VecDeque::<String>::new()));
+    let signals = Arc::new(Mutex::new(StartupSignals {
+        done: stderr.is_none(),
+        ..StartupSignals::default()
+    }));
 
     if let Some(stderr) = stderr {
         let last = last_errors.clone();
         let status = startup_status.clone();
         let status_handle = app.clone();
+        let signals = signals.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
             let mut started = false;
+            let mut stale = false;
             let mut pending: VecDeque<String> = VecDeque::new();
             let record = |line: &str| {
                 let line = redact_tokens(line.trim_end());
@@ -2203,6 +2911,10 @@ fn spawn_harness(
                 }
             };
             for line in reader.lines() {
+                if RUN_GENERATION.load(Ordering::SeqCst) != generation {
+                    stale = true;
+                    break;
+                }
                 let Ok(line) = line else { break };
                 if !started {
                     if line.trim_end() == START_MARKER {
@@ -2215,15 +2927,19 @@ fn spawn_harness(
                     }
                     continue;
                 }
+                observe_startup_line(&signals, &line);
                 record(&line);
             }
-            if !started {
+            if !stale && !started {
                 // The shell exited before it could run the configured command.
                 // Surface the buffered profile output so that failure is not
                 // hidden by the startup-noise filter.
                 for line in pending {
                     record(&line);
                 }
+            }
+            if let Ok(mut signals) = signals.lock() {
+                signals.done = true;
             }
         });
     }
@@ -2235,6 +2951,8 @@ fn spawn_harness(
         let last = last_errors.clone();
         let status = startup_status.clone();
         let download_dir = download_dir.clone();
+        let signals = signals.clone();
+        let failed_command = configured_for_recovery;
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             let mut started = false;
@@ -2297,6 +3015,7 @@ fn spawn_harness(
                                 // this Host" paste-token page.
                                 match build_main_window(&handle2, url, allowed2, dd) {
                                     Ok(window) => {
+                                        set_recovery_notice(None);
                                         let _ = window.show();
                                         let _ = window.set_focus();
                                         if let Some(splash) = handle2.get_webview_window("splash") {
@@ -2352,6 +3071,25 @@ fn spawn_harness(
                 return;
             }
             clear_share_state(&handle);
+            let mut detected_plugin_failure = false;
+            if !ready_stdout.load(Ordering::SeqCst) {
+                let signal_state = wait_for_startup_signals(&signals, Duration::from_secs(1));
+                detected_plugin_failure = signal_state.startup_failed;
+                if !QUITTING.load(Ordering::SeqCst)
+                    && should_auto_recover(&signal_state, &failed_command)
+                    && web_profile_has_recovery_work()
+                {
+                    eprintln!(
+                        "dsh-lite: third-party plugin startup failure detected; entering safe mode"
+                    );
+                    match start_web_profile_recovery(handle.clone(), true) {
+                        Ok(()) => return,
+                        Err(error) => eprintln!(
+                            "dsh-lite: automatic safe-mode recovery could not start: {error}"
+                        ),
+                    }
+                }
+            }
             let errors: Vec<String> = last
                 .lock()
                 .map(|buffer| buffer.iter().cloned().collect())
@@ -2367,9 +3105,10 @@ fn spawn_harness(
                     &format!("DeepSeek Harness stopped unexpectedly.\n\n{detail}"),
                 );
             } else {
-                show_error(
+                show_error_with_recovery(
                     &handle,
                     &format!("DeepSeek Harness failed to start.\n\n{detail}"),
+                    detected_plugin_failure,
                 );
             }
         });
@@ -2598,6 +3337,7 @@ fn main() {
             lite_get_settings,
             lite_save_settings,
             lite_restart_harness,
+            lite_recover_profile,
             lite_quit,
             lite_notify,
             lite_reveal_last_download,
@@ -2655,7 +3395,7 @@ fn main() {
                 }
             } else {
                 let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-                let splash = build_splash_window(app.handle())?;
+                let splash = build_splash_window(app.handle(), None)?;
                 splash.show()?;
                 let _ = splash.set_focus();
 
@@ -2707,4 +3447,315 @@ fn main() {
             stop_child(app_handle);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_manifest(profile_dir: &Path, manifest: &serde_json::Value) {
+        fs::create_dir_all(profile_dir).unwrap();
+        fs::write(
+            profile_dir.join("package.json"),
+            serde_json::to_vec_pretty(manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn manifest_with_bundles(bundles: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "name": "dsh-profile-web",
+            "private": true,
+            "dependencies": {
+                "dsh-lite-shell": "file:./packages/dsh-lite-shell",
+                "other-plugin": "1.2.3"
+            },
+            "dsh": {
+                "profile": {
+                    "bundles": bundles,
+                    "patchReload": "live"
+                }
+            },
+            "custom": { "keep": true }
+        })
+    }
+
+    #[test]
+    fn detects_web_profile_commands() {
+        for command in [
+            DEFAULT_COMMAND,
+            LEGACY_DEFAULT_COMMAND,
+            "dsh web --port 0 --no-open",
+            "dsh --profile web",
+            "dsh --profile=web",
+            "npx -y @deepseek-ai/dsh@next web --port 0 --no-open",
+            "bash -lc 'dsh web'",
+        ] {
+            assert!(
+                command_targets_web_profile(command),
+                "expected web target: {command}"
+            );
+        }
+        for command in ["dsh tui", "dsh --profile tui", "echo web", "dsh", ""] {
+            assert!(
+                !command_targets_web_profile(command),
+                "unexpected web target: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn detects_dsh_home_override() {
+        assert!(command_sets_dsh_home("DSH_HOME=/tmp/other dsh web"));
+        assert!(command_sets_dsh_home(
+            "export DSH_HOME=/tmp/other; dsh web"
+        ));
+        assert!(!command_sets_dsh_home(DEFAULT_COMMAND));
+    }
+
+    #[test]
+    fn collects_failed_startup_packages() {
+        let signals = Arc::new(Mutex::new(StartupSignals::default()));
+        observe_startup_line(
+            &signals,
+            "dsh: startup failed: 1 required plugin did not activate",
+        );
+        observe_startup_line(&signals, "  webserver (required)");
+        observe_startup_line(&signals, "    Package: dsh-lite-shell");
+        observe_startup_line(
+            &signals,
+            "    Package: @deepseek-ai/dsh-credentials-local",
+        );
+        observe_startup_line(&signals, "    Package: dsh-lite-shell");
+        let snapshot = signals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert!(snapshot.startup_failed);
+        assert_eq!(
+            snapshot.failed_packages,
+            vec![
+                "dsh-lite-shell".to_string(),
+                "@deepseek-ai/dsh-credentials-local".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_recovery_requires_a_third_party_failed_package() {
+        let mut signals = StartupSignals {
+            done: true,
+            startup_failed: true,
+            failed_packages: vec!["dsh-lite-shell".to_string()],
+        };
+        assert!(should_auto_recover(&signals, DEFAULT_COMMAND));
+        signals.failed_packages = vec!["@deepseek-ai/dsh-credentials-local".to_string()];
+        assert!(!should_auto_recover(&signals, DEFAULT_COMMAND));
+        signals.failed_packages = vec!["dsh-lite-shell".to_string()];
+        signals.done = false;
+        assert!(!should_auto_recover(&signals, DEFAULT_COMMAND));
+        signals.done = true;
+        assert!(!should_auto_recover(&signals, "dsh tui"));
+        assert!(!should_auto_recover(
+            &signals,
+            "DSH_HOME=/tmp/other dsh web"
+        ));
+        signals.startup_failed = false;
+        assert!(!should_auto_recover(&signals, DEFAULT_COMMAND));
+    }
+
+    #[test]
+    fn recovery_backs_up_patch_and_restores_web_bundles() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile_dir = temp.path().join("profiles/web");
+        let manifest = manifest_with_bundles(&[
+            "@deepseek-ai/dsh-base",
+            "@deepseek-ai/dsh-web-app",
+            "dsh-lite-shell",
+        ]);
+        write_manifest(&profile_dir, &manifest);
+        let patch = "- id: ui-settings-general\n  disabled: true\n";
+        fs::write(profile_dir.join(PROFILE_PATCH_FILENAME), patch).unwrap();
+        let module_dir = profile_dir.join("node_modules/dsh-lite-shell");
+        fs::create_dir_all(&module_dir).unwrap();
+        fs::write(module_dir.join("package.json"), "{}").unwrap();
+
+        let plan = inspect_profile(&profile_dir).unwrap();
+        assert!(plan.needs_recovery);
+        assert!(!plan.bundles_match_default);
+        assert_eq!(plan.extra_bundles, vec!["dsh-lite-shell".to_string()]);
+
+        let outcome = recover_profile_dir(&profile_dir).unwrap();
+        assert!(outcome.bundles_changed);
+        assert_eq!(outcome.removed_bundles, vec!["dsh-lite-shell".to_string()]);
+        let backup = outcome.backup.expect("profile patch backup");
+        assert!(backup
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("cordis.patch.yml.bak-")));
+        assert_eq!(fs::read_to_string(&backup).unwrap(), patch);
+        assert!(!profile_dir.join(PROFILE_PATCH_FILENAME).exists());
+        assert!(module_dir.join("package.json").is_file());
+
+        let updated: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(profile_dir.join("package.json")).unwrap(),
+        )
+        .unwrap();
+        let bundles = updated
+            .pointer("/dsh/profile/bundles")
+            .and_then(|value| value.as_array())
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(bundles, DEFAULT_WEB_PROFILE_BUNDLES.to_vec());
+        assert_eq!(
+            updated
+                .pointer("/dependencies/dsh-lite-shell")
+                .and_then(|value| value.as_str()),
+            Some("file:./packages/dsh-lite-shell")
+        );
+        assert_eq!(
+            updated
+                .pointer("/dependencies/other-plugin")
+                .and_then(|value| value.as_str()),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            updated
+                .pointer("/dsh/profile/patchReload")
+                .and_then(|value| value.as_str()),
+            Some("live")
+        );
+        assert_eq!(
+            updated
+                .pointer("/custom/keep")
+                .and_then(|value| value.as_bool()),
+            Some(true)
+        );
+
+        let plan = inspect_profile(&profile_dir).unwrap();
+        assert!(!plan.needs_recovery);
+        assert!(plan.bundles_match_default);
+        assert!(plan.extra_bundles.is_empty());
+        let again = recover_profile_dir(&profile_dir).unwrap();
+        assert!(!again.bundles_changed);
+        assert!(again.backup.is_none());
+    }
+
+    #[test]
+    fn invalid_manifest_does_not_mutate_the_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile_dir = temp.path().join("profiles/web");
+        fs::create_dir_all(&profile_dir).unwrap();
+        fs::write(profile_dir.join("package.json"), "{ not json").unwrap();
+        fs::write(profile_dir.join(PROFILE_PATCH_FILENAME), "- id: x\n").unwrap();
+        assert!(inspect_profile(&profile_dir).is_err());
+        assert!(recover_profile_dir(&profile_dir).is_err());
+        assert!(profile_dir.join(PROFILE_PATCH_FILENAME).exists());
+        assert_eq!(
+            fs::read_to_string(profile_dir.join("package.json")).unwrap(),
+            "{ not json"
+        );
+    }
+
+    #[test]
+    fn empty_patch_is_not_recovery_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile_dir = temp.path().join("profiles/web");
+        let manifest = manifest_with_bundles(&["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]);
+        write_manifest(&profile_dir, &manifest);
+        let patch_path = profile_dir.join(PROFILE_PATCH_FILENAME);
+        fs::write(&patch_path, "# comment only\n[]\n").unwrap();
+        assert!(!patch_has_meaningful_content(&patch_path));
+        let plan = inspect_profile(&profile_dir).unwrap();
+        assert!(plan.bundles_match_default);
+        assert!(plan.patch_exists);
+        assert!(!plan.needs_recovery);
+        fs::write(&patch_path, "- id: x\n").unwrap();
+        assert!(patch_has_meaningful_content(&patch_path));
+        assert!(inspect_profile(&profile_dir).unwrap().needs_recovery);
+    }
+
+    #[test]
+    fn recovery_error_page_invokes_the_local_command() {
+        let ui = RecoveryUiText {
+            note: "note".to_string(),
+            button: "button".to_string(),
+            starting: "starting".to_string(),
+            failed_prefix: "failed".to_string(),
+            unavailable: "unavailable".to_string(),
+        };
+        let script = error_page_script("boom", None, Some(&ui));
+        assert!(script.contains("dsh-lite-recover"));
+        assert!(script.contains("lite_recover_profile"));
+        assert!(script.contains("window.__TAURI__"));
+        let plain = error_page_script("boom", None, None);
+        assert!(!plain.contains("lite_recover_profile"));
+    }
+
+    fn check_js(source: &str) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("script.js");
+        fs::write(&path, source).unwrap();
+        match std::process::Command::new("node")
+            .arg("--check")
+            .arg(&path)
+            .output()
+        {
+            Ok(output) => {
+                assert!(
+                    output.status.success(),
+                    "node --check failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            Err(_) => {}
+        }
+    }
+
+    #[test]
+    fn recovery_scripts_have_valid_javascript() {
+        let ui = RecoveryUiText {
+            note: "note".to_string(),
+            button: "button".to_string(),
+            starting: "starting".to_string(),
+            failed_prefix: "failed".to_string(),
+            unavailable: "unavailable".to_string(),
+        };
+        check_js(&error_page_script("boom", Some("notice"), Some(&ui)));
+        check_js(&reset_splash_page_script(Some("notice")));
+        check_js(&reset_splash_page_script(None));
+
+        let html = include_str!("../../dist/index.html");
+        let start = html
+            .find("<script>")
+            .map(|index| index + "<script>".len())
+            .expect("splash inline script start");
+        let end = html[start..]
+            .find("</script>")
+            .map(|index| index + start)
+            .expect("splash inline script end");
+        check_js(&html[start..end]);
+    }
+
+    #[test]
+    fn lan_capability_excludes_safe_mode_recovery() {
+        let permissions = shell_permissions();
+        assert!(permissions
+            .iter()
+            .any(|permission| permission == "allow-lite-get-settings"));
+        assert!(!permissions
+            .iter()
+            .any(|permission| permission == RECOVERY_PERMISSION));
+        let default: serde_json::Value =
+            serde_json::from_str(DEFAULT_CAPABILITY_JSON).unwrap();
+        assert!(default
+            .get("permissions")
+            .and_then(|value| value.as_array())
+            .unwrap()
+            .iter()
+            .any(|permission| permission.as_str() == Some(RECOVERY_PERMISSION)));
+    }
 }
