@@ -1,13 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::{HashSet, VecDeque};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem};
 use tauri::ipc::CapabilityBuilder;
@@ -17,7 +17,8 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_notification::{ActionPerformed, NotificationExt, PermissionState};
-use url::Url;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
 
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -32,6 +33,17 @@ const LAN_SHARE_KEY: &str = "lanShare";
 const WEB_ARGS_ENV: &str = "DSH_LITE_WEB_ARGS";
 const DOWNLOAD_FINISHED_EVENT: &str = "dsh-lite-download-finished";
 const DEFAULT_CAPABILITY_JSON: &str = include_str!("../capabilities/default.json");
+const UPDATE_EVENT: &str = "dsh-lite-update";
+const UPDATE_URL_ENV: &str = "DSH_LITE_UPDATE_URL";
+const UPDATE_URL_KEY: &str = "updateUrl";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Bump for every release. The update manifest compares this build number
+/// when present, so same-version hotfixes can still be delivered.
+const APP_BUILD: u64 = 1;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
+const UPDATE_CHECK_SECONDS: u64 = 24 * 60 * 60;
+const USER_AGENT: &str = concat!("DSH-Lite/", env!("CARGO_PKG_VERSION"));
 /// Printed by the configured command before it runs. Everything the login
 /// shell emitted while reading its profile comes before this marker and is
 /// treated as startup noise.
@@ -106,6 +118,83 @@ fn clear_share_state(app: &AppHandle) {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct UpdateInfo {
+    state: String,
+    current_version: String,
+    current_build: u64,
+    latest_version: String,
+    latest_build: Option<u64>,
+    notes: Vec<String>,
+    notes_en: Vec<String>,
+    update_url: String,
+    configured: bool,
+    available: bool,
+    ready: bool,
+    progress: u64,
+    total: u64,
+    error: String,
+}
+
+impl Default for UpdateInfo {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            current_version: APP_VERSION.to_string(),
+            current_build: APP_BUILD,
+            latest_version: String::new(),
+            latest_build: None,
+            notes: Vec::new(),
+            notes_en: Vec::new(),
+            update_url: String::new(),
+            configured: false,
+            available: false,
+            ready: false,
+            progress: 0,
+            total: 0,
+            error: String::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PendingUpdate {
+    url: String,
+    sha256: String,
+    version: String,
+    build: Option<u64>,
+    notes: Vec<String>,
+    notes_en: Vec<String>,
+}
+
+#[derive(Default)]
+struct UpdateState {
+    info: Mutex<UpdateInfo>,
+    pending: Mutex<Option<PendingUpdate>>,
+    temp: Mutex<Option<PathBuf>>,
+    busy: AtomicBool,
+}
+
+struct UpdateBusyGuard {
+    app: AppHandle,
+}
+
+impl Drop for UpdateBusyGuard {
+    fn drop(&mut self) {
+        self.app
+            .state::<UpdateState>()
+            .busy
+            .store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum UpdateTask {
+    Check,
+    Download,
+    Install,
 }
 
 #[derive(serde::Serialize)]
@@ -541,6 +630,663 @@ fn build_lan_share_info(app: &AppHandle) -> LanShareInfo {
     }
 }
 
+fn update_url() -> Option<String> {
+    std::env::var(UPDATE_URL_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            file_config()?
+                .get(UPDATE_URL_KEY)
+                .and_then(|value| value.as_str())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn validate_update_url(raw: &str) -> Result<(), String> {
+    let url = Url::parse(raw).map_err(|error| format!("invalid update URL: {error}"))?;
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let loopback = match url.host() {
+                Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+                Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            if loopback {
+                Ok(())
+            } else {
+                Err("update URL must use HTTPS (HTTP is only allowed for localhost)".to_string())
+            }
+        }
+        _ => Err("update URL must use HTTPS".to_string()),
+    }
+}
+
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let core = text.trim().trim_start_matches('v');
+    let core = core.split(|c| c == '-' || c == '+').next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_update_newer(version: &str, build: Option<u64>) -> bool {
+    if let Some(build) = build {
+        return build > APP_BUILD;
+    }
+    match (parse_version(version), parse_version(APP_VERSION)) {
+        (Some(remote), Some(current)) => remote > current,
+        _ => false,
+    }
+}
+
+fn json_string_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::trim))
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(serde_json::Value::String(text)) => text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn manifest_from_json(value: &serde_json::Value) -> Result<PendingUpdate, String> {
+    let version = value
+        .get("version")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if version.is_empty() {
+        return Err("update manifest is missing version".to_string());
+    }
+    let build = value.get("build").and_then(|value| value.as_u64());
+    let url = value
+        .get("url")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if url.is_empty() {
+        return Err("update manifest is missing url".to_string());
+    }
+    validate_update_url(url)?;
+    let sha256 = value
+        .get("sha256")
+        .and_then(|value| value.as_str())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if sha256.len() != 64 || !sha256.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Err("update manifest must provide a 64-character hex sha256".to_string());
+    }
+    let notes = json_string_list(value.get("notes"));
+    let notes_en = json_string_list(
+        value
+            .get("notes_en")
+            .or_else(|| value.get("notesEn")),
+    );
+    Ok(PendingUpdate {
+        url: url.to_string(),
+        sha256,
+        version: version.to_string(),
+        build,
+        notes,
+        notes_en,
+    })
+}
+
+fn http_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
+}
+
+fn fetch_update_manifest(url: &str) -> Result<serde_json::Value, String> {
+    let agent = http_agent(Duration::from_secs(20));
+    let response = agent
+        .get(url)
+        .header("user-agent", USER_AGENT)
+        .call()
+        .map_err(|error| format!("update check failed: {error}"))?;
+    let mut response = response;
+    let body = response.body_mut();
+    let reader = body.as_reader();
+    let mut text = String::new();
+    reader
+        .take(MAX_MANIFEST_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("cannot read update manifest: {error}"))?;
+    serde_json::from_str(&text).map_err(|error| format!("invalid update manifest: {error}"))
+}
+
+fn app_state_dir() -> PathBuf {
+    let base = std::env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|home| PathBuf::from(home).join(".local").join("state"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("dsh-lite")
+}
+
+fn update_check_stamp_path() -> PathBuf {
+    app_state_dir().join("last-update-check")
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn update_check_due() -> bool {
+    let Ok(text) = std::fs::read_to_string(update_check_stamp_path()) else {
+        return true;
+    };
+    let Ok(last) = text.trim().parse::<u64>() else {
+        return true;
+    };
+    unix_now().saturating_sub(last) >= UPDATE_CHECK_SECONDS
+}
+
+fn record_update_check() {
+    let path = update_check_stamp_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = std::fs::write(&path, unix_now().to_string()) {
+        if verbose_logging() {
+            eprintln!("dsh-lite: cannot record update check: {error}");
+        }
+    }
+}
+
+fn update_info_snapshot(app: &AppHandle) -> UpdateInfo {
+    let state = app.state::<UpdateState>();
+    let mut info = state
+        .info
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let url = update_url();
+    info.configured = url.is_some();
+    info.update_url = url.unwrap_or_default();
+    info.current_version = APP_VERSION.to_string();
+    info.current_build = APP_BUILD;
+    info.available = state
+        .pending
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_some();
+    info.ready = state
+        .temp
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_some();
+    info
+}
+
+fn emit_update_info(app: &AppHandle) {
+    let info = update_info_snapshot(app);
+    let _ = app.emit_to("main", UPDATE_EVENT, info);
+}
+
+fn update_info_mut(app: &AppHandle, mutate: impl FnOnce(&mut UpdateInfo)) {
+    {
+        let state = app.state::<UpdateState>();
+        let mut info = state
+            .info
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        mutate(&mut info);
+    }
+    emit_update_info(app);
+}
+
+fn clear_pending_update(app: &AppHandle) {
+    let state = app.state::<UpdateState>();
+    let temp = state
+        .temp
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(path) = temp {
+        let _ = std::fs::remove_file(path);
+    }
+    *state
+        .pending
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file =
+        std::fs::File::open(path).map_err(|error| format!("cannot open update file: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("cannot read update file: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn spawn_restart_helper(binary: &Path, pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec \"$2\"")
+            .arg("dsh-lite-updater")
+            .arg(pid.to_string())
+            .arg(binary)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_remove("DSH_LITE_URL")
+            .env_remove("DSH_LITE_MANAGED_BY_PLUGIN")
+            .env_remove("DSH_LITE_MANAGED_BY_SHELL")
+            .env_remove("DSH_LITE_SELFTEST_CLOSE_MS")
+            .env_remove("DSH_LITE_SELFTEST_CLOSE_SPLASH_MS");
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("cannot restart DSH Lite: {error}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (binary, pid);
+        Err("restart after update is only implemented on Unix".to_string())
+    }
+}
+
+fn perform_update_check(app: &AppHandle) -> Result<(), String> {
+    let result = (|| -> Result<(), String> {
+        let url = update_url().ok_or_else(|| "update source is not configured".to_string())?;
+        validate_update_url(&url)?;
+        clear_pending_update(app);
+        update_info_mut(app, |info| {
+            info.state = "checking".to_string();
+            info.latest_version.clear();
+            info.latest_build = None;
+            info.notes.clear();
+            info.notes_en.clear();
+            info.progress = 0;
+            info.total = 0;
+            info.error.clear();
+        });
+        let value = fetch_update_manifest(&url)?;
+        let pending = manifest_from_json(&value)?;
+        if is_update_newer(&pending.version, pending.build) {
+            {
+                let state = app.state::<UpdateState>();
+                *state
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pending.clone());
+            }
+            update_info_mut(app, |info| {
+                info.state = "available".to_string();
+                info.latest_version = pending.version.clone();
+                info.latest_build = pending.build;
+                info.notes = pending.notes.clone();
+                info.notes_en = pending.notes_en.clone();
+                info.error.clear();
+            });
+        } else {
+            update_info_mut(app, |info| {
+                info.state = "up-to-date".to_string();
+                info.latest_version = pending.version.clone();
+                info.latest_build = pending.build;
+                info.notes = pending.notes.clone();
+                info.notes_en = pending.notes_en.clone();
+                info.error.clear();
+            });
+        }
+        record_update_check();
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        update_info_mut(app, |info| {
+            info.state = "error".to_string();
+            info.error = error.clone();
+        });
+    }
+    result
+}
+
+fn perform_update_download(app: &AppHandle) -> Result<(), String> {
+    let pending = {
+        let state = app.state::<UpdateState>();
+        let pending = state
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        pending
+    };
+    let result = (|| -> Result<(), String> {
+        let pending =
+            pending.ok_or_else(|| "no update is available to download".to_string())?;
+        validate_update_url(&pending.url)?;
+        {
+            let state = app.state::<UpdateState>();
+            let old = state
+                .temp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(path) = old {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        update_info_mut(app, |info| {
+            info.state = "downloading".to_string();
+            info.progress = 0;
+            info.total = 0;
+            info.error.clear();
+        });
+        let executable =
+            std::env::current_exe().map_err(|error| format!("cannot locate executable: {error}"))?;
+        let directory = executable
+            .parent()
+            .ok_or_else(|| "executable has no parent directory".to_string())?;
+        let agent = http_agent(Duration::from_secs(600));
+        let mut response = agent
+            .get(&pending.url)
+            .header("user-agent", USER_AGENT)
+            .call()
+            .map_err(|error| format!("update download failed: {error}"))?;
+        let total = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        if total > MAX_UPDATE_BYTES {
+            return Err(format!("update is too large ({total} bytes)"));
+        }
+        let mut temp = tempfile::Builder::new()
+            .prefix(".dsh-lite-update-")
+            .tempfile_in(directory)
+            .map_err(|error| format!("cannot create update file: {error}"))?;
+        let mut reader = response.body_mut().as_reader();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut hasher = Sha256::new();
+        let mut downloaded = 0u64;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| format!("update download interrupted: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            downloaded += read as u64;
+            if downloaded > MAX_UPDATE_BYTES {
+                return Err(format!(
+                    "update is too large (over {MAX_UPDATE_BYTES} bytes)"
+                ));
+            }
+            temp.as_file_mut()
+                .write_all(&buffer[..read])
+                .map_err(|error| format!("cannot write update file: {error}"))?;
+            hasher.update(&buffer[..read]);
+            if last_emit.elapsed() >= Duration::from_millis(200) {
+                update_info_mut(app, |info| {
+                    info.progress = downloaded;
+                    info.total = total;
+                });
+                last_emit = Instant::now();
+            }
+        }
+        temp.as_file_mut()
+            .sync_all()
+            .map_err(|error| format!("cannot flush update file: {error}"))?;
+        let digest = hex::encode(hasher.finalize());
+        if !digest.eq_ignore_ascii_case(&pending.sha256) {
+            return Err(format!(
+                "update checksum mismatch: expected {}, got {digest}",
+                pending.sha256
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions = std::fs::Permissions::from_mode(0o755);
+            temp.as_file()
+                .set_permissions(permissions)
+                .map_err(|error| format!("cannot make update executable: {error}"))?;
+        }
+        let (_file, path) = temp
+            .keep()
+            .map_err(|error| format!("cannot keep update file: {}", error.error))?;
+        {
+            let state = app.state::<UpdateState>();
+            *state
+                .temp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+        }
+        update_info_mut(app, |info| {
+            info.state = "ready".to_string();
+            info.progress = downloaded;
+            info.total = if total > 0 { total } else { downloaded };
+            info.error.clear();
+        });
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        update_info_mut(app, |info| {
+            info.state = "error".to_string();
+            info.error = error.clone();
+        });
+    }
+    result
+}
+
+fn perform_update_install(app: &AppHandle) -> Result<(), String> {
+    let (temp_path, expected_sha) = {
+        let state = app.state::<UpdateState>();
+        let temp = state
+            .temp
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let sha = state
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|pending| pending.sha256.clone());
+        (temp, sha)
+    };
+    let result = (|| -> Result<(), String> {
+        let temp_path =
+            temp_path.ok_or_else(|| "no downloaded update is ready to install".to_string())?;
+        let expected_sha =
+            expected_sha.ok_or_else(|| "no update manifest is available".to_string())?;
+        let digest = sha256_file(&temp_path)?;
+        if !digest.eq_ignore_ascii_case(&expected_sha) {
+            let _ = std::fs::remove_file(&temp_path);
+            {
+                let state = app.state::<UpdateState>();
+                *state
+                    .temp
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            }
+            return Err(format!(
+                "update checksum mismatch before install: expected {expected_sha}, got {digest}"
+            ));
+        }
+        let executable =
+            std::env::current_exe().map_err(|error| format!("cannot locate executable: {error}"))?;
+        #[cfg(unix)]
+        {
+            std::fs::rename(&temp_path, &executable).map_err(|error| {
+                format!("cannot replace executable {}: {error}", executable.display())
+            })?;
+        }
+        #[cfg(not(unix))]
+        {
+            return Err("in-place self-update is only implemented on Unix".to_string());
+        }
+        {
+            let state = app.state::<UpdateState>();
+            *state
+                .temp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
+        let pid = std::process::id();
+        spawn_restart_helper(&executable, pid)?;
+        QUITTING.store(true, Ordering::SeqCst);
+        stop_child(app);
+        app.exit(0);
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        update_info_mut(app, |info| {
+            info.state = "error".to_string();
+            info.error = error.clone();
+        });
+    }
+    result
+}
+
+fn spawn_update_task(app: &AppHandle, task: UpdateTask) -> Result<(), String> {
+    let state = app.state::<UpdateState>();
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("an update operation is already running".to_string());
+    }
+    let preflight = match task {
+        UpdateTask::Check => update_url()
+            .ok_or_else(|| "update source is not configured".to_string())
+            .and_then(|url| validate_update_url(&url)),
+        UpdateTask::Download => {
+            let available = state
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some();
+            if available {
+                Ok(())
+            } else {
+                Err("no update is available to download".to_string())
+            }
+        }
+        UpdateTask::Install => {
+            let ready = state
+                .temp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some();
+            if ready {
+                Ok(())
+            } else {
+                Err("no downloaded update is ready to install".to_string())
+            }
+        }
+    };
+    if let Err(error) = preflight {
+        state.busy.store(false, Ordering::SeqCst);
+        return Err(error);
+    }
+    update_info_mut(app, |info| match task {
+        UpdateTask::Check => {
+            info.state = "checking".to_string();
+            info.error.clear();
+        }
+        UpdateTask::Download => {
+            info.state = "downloading".to_string();
+            info.progress = 0;
+            info.total = 0;
+            info.error.clear();
+        }
+        UpdateTask::Install => {
+            info.state = "installing".to_string();
+            info.error.clear();
+        }
+    });
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _guard = UpdateBusyGuard { app: app.clone() };
+        let result = match task {
+            UpdateTask::Check => perform_update_check(&app),
+            UpdateTask::Download => perform_update_download(&app),
+            UpdateTask::Install => perform_update_install(&app),
+        };
+        if let Err(error) = result {
+            if verbose_logging() {
+                eprintln!("dsh-lite: update task failed: {error}");
+            }
+        }
+    });
+    Ok(())
+}
+
+fn spawn_auto_update_check(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        if update_url().is_none() || !update_check_due() {
+            return;
+        }
+        {
+            let state = app.state::<UpdateState>();
+            let pending = state
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some();
+            let ready = state
+                .temp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some();
+            if pending || ready {
+                return;
+            }
+        }
+        if let Err(error) = spawn_update_task(&app, UpdateTask::Check) {
+            if verbose_logging() {
+                println!("dsh-lite: automatic update check skipped: {error}");
+            }
+        }
+    });
+}
+
 fn notification_permission(app: &AppHandle) -> String {
     app.notification()
         .permission_state()
@@ -892,6 +1638,26 @@ fn lite_set_lan_share(app: AppHandle, enabled: bool) -> Result<LanShareInfo, Str
     set_lan_share_in_document(&mut document, enabled);
     write_config_document(document)?;
     Ok(build_lan_share_info(&app))
+}
+
+#[tauri::command]
+fn lite_get_update_state(app: AppHandle) -> UpdateInfo {
+    update_info_snapshot(&app)
+}
+
+#[tauri::command]
+fn lite_check_update(app: AppHandle) -> Result<(), String> {
+    spawn_update_task(&app, UpdateTask::Check)
+}
+
+#[tauri::command]
+fn lite_download_update(app: AppHandle) -> Result<(), String> {
+    spawn_update_task(&app, UpdateTask::Download)
+}
+
+#[tauri::command]
+fn lite_install_update(app: AppHandle) -> Result<(), String> {
+    spawn_update_task(&app, UpdateTask::Install)
 }
 
 #[tauri::command]
@@ -1727,6 +2493,7 @@ fn main() {
         .manage(DownloadState::default())
         .manage(TrayState::default())
         .manage(ShareState::default())
+        .manage(UpdateState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_window(app);
         }))
@@ -1752,6 +2519,10 @@ fn main() {
             lite_set_language,
             lite_get_lan_share,
             lite_set_lan_share,
+            lite_get_update_state,
+            lite_check_update,
+            lite_download_update,
+            lite_install_update,
         ])
         .on_page_load(|_webview, payload| {
             if !verbose_logging() {
@@ -1814,6 +2585,7 @@ fn main() {
                 spawn_harness(app.handle(), allowed_origin, download_dir);
             }
 
+            spawn_auto_update_check(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -3,6 +3,7 @@
   window.__dshLiteOverlayInstalled = true;
 
   const DOWNLOAD_FINISHED_EVENT = "dsh-lite-download-finished";
+  const UPDATE_EVENT = "dsh-lite-update";
 
   const STRINGS = {
     zh: {
@@ -69,6 +70,23 @@
       downloadFailed: "下载失败",
       revealInFolder: "在文件夹中显示",
       cannotOpenFolder: "无法打开文件夹：",
+      updateSection: "应用更新",
+      updateCurrent: "当前版本：{version}（build {build}）",
+      updateSource: "更新源：{url}",
+      updateSourceNone: "更新源：未配置（设置 DSH_LITE_UPDATE_URL 或配置 updateUrl）",
+      checkUpdate: "检查更新",
+      downloadUpdate: "下载更新",
+      installUpdate: "安装并重启",
+      updateChecking: "正在检查更新…",
+      updateUpToDate: "已是最新版本",
+      updateAvailable: "发现新版本 {version}",
+      updateDownloading: "正在下载更新…",
+      updateDownloadingPercent: "正在下载更新… {percent}%",
+      updateReady: "更新已下载且校验通过，可以安装",
+      updateInstalling: "正在安装更新并重启…",
+      updateError: "更新失败：",
+      updateNotConfigured: "未配置更新源",
+      updateBadge: "有可用更新",
       splashStarting: "正在启动 DeepSeek Harness…\n首次运行可能需要通过 npm 下载 DSH（可能需要几分钟）。",
     },
     en: {
@@ -135,6 +153,23 @@
       downloadFailed: "Download failed",
       revealInFolder: "Show in folder",
       cannotOpenFolder: "Cannot open folder: ",
+      updateSection: "Application update",
+      updateCurrent: "Current version: {version} (build {build})",
+      updateSource: "Update source: {url}",
+      updateSourceNone: "Update source: not configured (set DSH_LITE_UPDATE_URL or config updateUrl)",
+      checkUpdate: "Check for updates",
+      downloadUpdate: "Download update",
+      installUpdate: "Install and restart",
+      updateChecking: "Checking for updates…",
+      updateUpToDate: "You are up to date",
+      updateAvailable: "New version {version} is available",
+      updateDownloading: "Downloading update…",
+      updateDownloadingPercent: "Downloading update… {percent}%",
+      updateReady: "Update downloaded and verified; ready to install",
+      updateInstalling: "Installing update and restarting…",
+      updateError: "Update failed: ",
+      updateNotConfigured: "Update source is not configured",
+      updateBadge: "Update available",
       splashStarting: "Starting the harness…\nFirst run may resolve/download DSH via npm (this can take several minutes).",
     },
   };
@@ -146,6 +181,18 @@
 
   let currentLanguage = initialLanguage();
   let refreshChrome = function () {};
+  let latestUpdateInfo = null;
+  let activeUpdateRenderer = null;
+  let updateBadge = null;
+
+  function handleUpdateInfo(info) {
+    if (!info || typeof info !== "object") return;
+    latestUpdateInfo = info;
+    if (updateBadge) {
+      updateBadge.style.display = info.available || info.ready ? "block" : "none";
+    }
+    if (activeUpdateRenderer) activeUpdateRenderer(info);
+  }
 
   function t(key, values) {
     const table = STRINGS[currentLanguage] || STRINGS.en;
@@ -313,25 +360,23 @@
     }, success ? 12000 : 20000);
   }
 
-  function listenForDownloads(root, attempt) {
+  function listenToEvent(eventName, handler, attempt) {
     const api = window.__TAURI__ && window.__TAURI__.event;
     if (api && typeof api.listen === "function") {
       try {
-        const pending = api.listen(DOWNLOAD_FINISHED_EVENT, (event) => {
-          showDownloadToast(root, event && event.payload);
-        });
+        const pending = api.listen(eventName, (event) => handler(event && event.payload));
         if (pending && typeof pending.catch === "function") {
-          pending.catch((error) => console.error("dsh shell download listener failed", error));
+          pending.catch((error) => console.error("dsh shell event listener failed", error));
         }
       } catch (error) {
-        console.error("dsh shell download listener failed", error);
+        console.error("dsh shell event listener failed", error);
       }
       return;
     }
     // The Tauri event API may not be exposed yet when an early
     // initialization script runs; retry briefly instead of giving up.
     if ((attempt || 0) < 20) {
-      setTimeout(() => listenForDownloads(root, (attempt || 0) + 1), 250);
+      setTimeout(() => listenToEvent(eventName, handler, (attempt || 0) + 1), 250);
     }
   }
 
@@ -478,6 +523,28 @@
     );
     const status = el("div", "margin-top:8px;min-height:16px;font-size:12px;color:#a9a9b3;");
 
+    const updateTitle = el("h3", "margin:14px 0 6px;font-size:14px;");
+    const updateCurrent = el("div", "font-size:12px;color:#a9a9b3;");
+    const updateSource = el("div", "font-size:12px;color:#a9a9b3;white-space:pre-wrap;word-break:break-all;");
+    const updateButtons = el("div", "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;");
+    const checkUpdateBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+    );
+    const downloadUpdateBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;display:none;",
+    );
+    const installUpdateBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #4d5bd8;border-radius:8px;padding:8px 14px;background:#3a46b8;color:#fff;display:none;",
+    );
+    const updateStatus = el("div", "margin-top:6px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
+    const updateNotes = el("div", "margin-top:6px;font-size:12px;color:#c9c9d1;white-space:pre-wrap;");
+    updateButtons.appendChild(checkUpdateBtn);
+    updateButtons.appendChild(downloadUpdateBtn);
+    updateButtons.appendChild(installUpdateBtn);
+
     buttons.appendChild(testNotifyBtn);
     buttons.appendChild(closeBtn);
     buttons.appendChild(saveBtn);
@@ -498,6 +565,12 @@
     panel.appendChild(lanHint);
     panel.appendChild(lanWarning);
     panel.appendChild(lanShareBox);
+    panel.appendChild(updateTitle);
+    panel.appendChild(updateCurrent);
+    panel.appendChild(updateSource);
+    panel.appendChild(updateButtons);
+    panel.appendChild(updateStatus);
+    panel.appendChild(updateNotes);
     panel.appendChild(buttons);
     panel.appendChild(status);
     root.appendChild(overlay);
@@ -526,6 +599,10 @@
       lanNote.textContent = t("lanNote");
       lanQr.alt = t("lanQrAlt");
       lanQr.title = t("lanQrAlt");
+      updateTitle.textContent = t("updateSection");
+      checkUpdateBtn.textContent = t("checkUpdate");
+      downloadUpdateBtn.textContent = t("downloadUpdate");
+      installUpdateBtn.textContent = t("installUpdate");
 
       const optionLabels = {
         system: t("languageSystem"),
@@ -553,6 +630,72 @@
         hint.textContent = t("commandHint");
         permissionHint.textContent = "";
       }
+    }
+
+    function renderUpdate(info) {
+      if (!info) {
+        updateCurrent.textContent = "";
+        updateSource.textContent = "";
+        updateStatus.textContent = "";
+        updateNotes.textContent = "";
+        checkUpdateBtn.disabled = true;
+        downloadUpdateBtn.style.display = "none";
+        installUpdateBtn.style.display = "none";
+        return;
+      }
+      updateCurrent.textContent = t("updateCurrent", {
+        version: info.current_version,
+        build: info.current_build,
+      });
+      updateSource.textContent = info.configured
+        ? t("updateSource", { url: info.update_url })
+        : t("updateSourceNone");
+      const busy =
+        info.state === "checking" || info.state === "downloading" || info.state === "installing";
+      checkUpdateBtn.disabled = busy || !info.configured;
+      downloadUpdateBtn.style.display =
+        info.available && !info.ready && !busy ? "inline-block" : "none";
+      installUpdateBtn.style.display =
+        info.ready && info.state !== "installing" ? "inline-block" : "none";
+      let status = "";
+      if (info.state === "checking") {
+        status = t("updateChecking");
+      } else if (info.state === "downloading") {
+        if (info.total > 0) {
+          const percent = Math.min(100, Math.round((info.progress / info.total) * 100));
+          status = t("updateDownloadingPercent", { percent: percent });
+        } else {
+          status = t("updateDownloading");
+        }
+      } else if (info.state === "installing") {
+        status = t("updateInstalling");
+      } else if (info.state === "ready") {
+        status = t("updateReady");
+      } else if (info.state === "available") {
+        status = t("updateAvailable", { version: info.latest_version });
+      } else if (info.state === "up-to-date") {
+        status = t("updateUpToDate");
+      } else if (info.state === "error") {
+        status = t("updateError") + info.error;
+      } else if (!info.configured) {
+        status = t("updateNotConfigured");
+      }
+      updateStatus.textContent = status;
+      const notes =
+        currentLanguage === "zh"
+          ? info.notes
+          : info.notes_en && info.notes_en.length
+            ? info.notes_en
+            : info.notes;
+      updateNotes.textContent =
+        info.available && notes && notes.length
+          ? notes.map((note) => "• " + note).join("\n")
+          : "";
+    }
+
+    function closePanel() {
+      overlay.remove();
+      if (activeUpdateRenderer === renderUpdate) activeUpdateRenderer = null;
     }
 
     function currentWebNotifications() {
@@ -614,17 +757,22 @@
     }
 
     overlay.addEventListener("click", (event) => {
-      if (event.target === overlay) overlay.remove();
+      if (event.target === overlay) closePanel();
     });
-    closeBtn.addEventListener("click", () => overlay.remove());
+    closeBtn.addEventListener("click", closePanel);
     textarea.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") overlay.remove();
+      if (event.key === "Escape") closePanel();
     });
 
     applyTexts(null);
     applyLanInfo(null);
+    activeUpdateRenderer = renderUpdate;
+    renderUpdate(latestUpdateInfo);
     languageSelect.value = "system";
     refreshLan();
+    invoke("lite_get_update_state")
+      .then(handleUpdateInfo)
+      .catch(() => {});
 
     invoke("lite_get_settings")
       .then((info) => {
@@ -655,6 +803,7 @@
             info.language === "zh" || info.language === "en" ? info.language : "system";
           applyTexts(info);
           applyLanWarningForLanguage();
+          renderUpdate(latestUpdateInfo);
           status.textContent = t("statusLanguageChanged");
         })
         .catch((error) => {
@@ -710,7 +859,31 @@
           status.textContent = t("copyFailed");
           lanUrlInput.focus();
           lanUrlInput.select();
-        });
+      });
+    });
+
+    checkUpdateBtn.addEventListener("click", () => {
+      updateStatus.textContent = t("updateChecking");
+      invoke("lite_check_update").catch((error) => {
+        updateStatus.textContent = t("updateError") + error;
+        invoke("lite_get_update_state").then(handleUpdateInfo).catch(() => {});
+      });
+    });
+
+    downloadUpdateBtn.addEventListener("click", () => {
+      updateStatus.textContent = t("updateDownloading");
+      invoke("lite_download_update").catch((error) => {
+        updateStatus.textContent = t("updateError") + error;
+        invoke("lite_get_update_state").then(handleUpdateInfo).catch(() => {});
+      });
+    });
+
+    installUpdateBtn.addEventListener("click", () => {
+      updateStatus.textContent = t("updateInstalling");
+      invoke("lite_install_update").catch((error) => {
+        updateStatus.textContent = t("updateError") + error;
+        invoke("lite_get_update_state").then(handleUpdateInfo).catch(() => {});
+      });
     });
 
     testNotifyBtn.addEventListener("click", () => {
@@ -776,20 +949,31 @@
     const root = host.attachShadow({ mode: "open" });
     const button = el(
       "button",
-      "display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;cursor:pointer;border:1px solid rgba(255,255,255,.25);border-radius:999px;background:rgba(20,20,24,.82);color:#eee;box-shadow:0 2px 8px rgba(0,0,0,.35);",
+      "position:relative;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;cursor:pointer;border:1px solid rgba(255,255,255,.25);border-radius:999px;background:rgba(20,20,24,.82);color:#eee;box-shadow:0 2px 8px rgba(0,0,0,.35);",
     );
     button.innerHTML =
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
+    const badge = el(
+      "span",
+      "position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:50%;background:#4d5bd8;box-shadow:0 0 0 2px rgba(20,20,24,.9);display:none;",
+    );
+    button.appendChild(badge);
+    updateBadge = badge;
     refreshChrome = function () {
       const tooltip = t("settingsTooltip");
       button.title = tooltip;
       button.setAttribute("aria-label", tooltip);
+      if (updateBadge) updateBadge.title = t("updateBadge");
     };
     refreshChrome();
     button.addEventListener("click", () => openPanel(host, root));
     root.appendChild(button);
     rootEl.appendChild(host);
-    listenForDownloads(root);
+    listenToEvent(DOWNLOAD_FINISHED_EVENT, (payload) => showDownloadToast(root, payload));
+    listenToEvent(UPDATE_EVENT, handleUpdateInfo);
+    invoke("lite_get_update_state")
+      .then(handleUpdateInfo)
+      .catch(() => {});
     invoke("lite_get_settings")
       .then((info) => {
         if (applyEffectiveLanguage(info.effective_language)) {

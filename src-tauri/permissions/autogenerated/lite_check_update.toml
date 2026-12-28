@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-check-update"
+description = "Enables the lite_check_update command without any pre-configured scope."
+commands.allow = ["lite_check_update"]
+
+[[permission]]
+identifier = "deny-lite-check-update"
+description = "Denies the lite_check_update command without any pre-configured scope."
+commands.deny = ["lite_check_update"]

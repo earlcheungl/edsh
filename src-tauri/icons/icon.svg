@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a2740"/>
+      <stop offset="0.55" stop-color="#111c2e"/>
+      <stop offset="1" stop-color="#0a111c"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="0.55" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.35" cy="0.25" r="0.75">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fde68a"/>
+      <stop offset="1" stop-color="#fbbf24"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+  <rect x="44" y="44" width="936" height="936" rx="232" fill="url(#bg)"/>
+  <rect x="44" y="44" width="936" height="936" rx="232" fill="url(#glow)"/>
+  <rect x="58" y="58" width="908" height="908" rx="220" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="10"/>
+  <path d="M 342 346 L 556 512 L 342 678" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="116" stroke-linecap="round" stroke-linejoin="round" filter="url(#soft)"/>
+  <path d="M 342 346 L 556 512 L 342 678" fill="none" stroke="url(#accent)" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 614 678 H 748" fill="none" stroke="#e2e8f0" stroke-opacity="0.35" stroke-width="116" stroke-linecap="round" filter="url(#soft)"/>
+  <path d="M 614 678 H 748" fill="none" stroke="#e2e8f0" stroke-width="92" stroke-linecap="round"/>
+  <path d="M 752 190 C 763 246 786 269 842 280 C 786 291 763 314 752 370 C 741 314 718 291 662 280 C 718 269 741 246 752 190 Z" fill="url(#spark)"/>
+  <circle cx="842" cy="392" r="18" fill="#fde68a" opacity="0.9"/>
+</svg>

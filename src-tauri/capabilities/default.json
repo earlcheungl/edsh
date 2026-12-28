@@ -26,6 +26,10 @@
     "allow-lite-set-web-notifications",
     "allow-lite-set-language",
     "allow-lite-get-lan-share",
-    "allow-lite-set-lan-share"
+    "allow-lite-set-lan-share",
+    "allow-lite-get-update-state",
+    "allow-lite-check-update",
+    "allow-lite-download-update",
+    "allow-lite-install-update"
   ]
 }

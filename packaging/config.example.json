@@ -3,5 +3,6 @@
   "proxy": "",
   "webNotifications": true,
   "language": "system",
-  "lanShare": false
+  "lanShare": false,
+  "updateUrl": ""
 }

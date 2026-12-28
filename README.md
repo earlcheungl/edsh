@@ -26,6 +26,7 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 - 设置面板：编辑启动命令、HTTP 代理、语言与网页通知开关，保存、保存并重启、退出外壳、发送测试通知
 - 页面通知桥：`window.dshShell.notify(title, body, { sessionId })`；点击通知会唤回窗口并回调页面
 - 局域网分享：在设置中开启后，把 DSH 绑定到当前局域网 IPv4，并在应用内显示二维码与可复制的分享链接
+- 应用更新：配置更新清单地址后每 24 小时自动检查，也可在设置中手动检查、下载、校验并替换程序后重启
 - 界面中英双语：默认跟随系统，可在设置中即时切换；托盘菜单同步更新
 - 原生托盘（显示/隐藏、退出）；默认关闭到托盘，无托盘时关闭即退出
 - 单实例、窗口尺寸/位置/最大化持久化
@@ -111,6 +112,36 @@ window.addEventListener("dshshell:notification-click", (event) => {
 其他自定义命令请在命令中保留未加引号的 `$DSH_LITE_WEB_ARGS`，否则局域网分享无法生效。
 分享链接等同于可访问该 DSH 的凭据，请只在信任的人和网络中分享。
 
+## 应用更新
+
+应用内置了更新流程，但默认没有配置发布源；在设置中点击“检查更新”前，需要先设置更新清单地址：
+
+- 环境变量 `DSH_LITE_UPDATE_URL`
+- 或配置文件中的 `updateUrl`
+
+更新清单使用与 DshShell 相同的 `latest.json` 形状，例如：
+
+```json
+{
+  "product": "DSH Lite",
+  "version": "0.2.0",
+  "build": 2,
+  "url": "https://example.com/downloads/dsh-lite-shell",
+  "sha256": "<64 位十六进制 SHA-256>",
+  "notes": ["中文更新说明"],
+  "notes_en": ["English release notes"]
+}
+```
+
+`build` 大于当前构建号（`APP_BUILD`）时视为更新；没有 `build` 时按 `version` 比较。`url` 必须指向一个可直接运行的
+独立可执行文件（当前实现为原地替换 `dsh-lite-shell`）。清单地址必须使用 HTTPS；本机回环地址允许 HTTP 便于测试。
+下载后会强制校验 `sha256`，替换程序并自动重启；在 Unix 上替换正在运行的可执行文件是安全的。
+
+配置了更新源后，应用启动约 5 秒后会检查一次，并在 24 小时内不重复自动检查；也可以在设置面板中手动检查。
+发现有可用更新时，右下角齿轮按钮会出现提示点，设置面板的“应用更新”区域会显示版本、更新说明和下载/安装按钮。
+替换前请确认当前程序目录可写；安装会中断正在运行的 DSH 任务。发布渠道、签名和打包格式确定后，只需补上更新源
+和对应的分发产物，当前检查和下载/安装逻辑可以直接复用。
+
 启动命令优先级（高到低）：
 
 1. 环境变量 `DSH_LITE_COMMAND`
@@ -142,12 +173,13 @@ nvm、fnm、mise、asdf、Volta、常见 bin 目录及 `PATH`），并把找到�
   "proxy": "http://127.0.0.1:7890",
   "webNotifications": true,
   "language": "zh",
-  "lanShare": false
+  "lanShare": false,
+  "updateUrl": ""
 }
 ```
 
 `language` 可省略（跟随系统）或设为 `zh` / `en`；`webNotifications` 省略时默认开启；
-`lanShare` 省略或为 `false` 时关闭。
+`lanShare` 省略或为 `false` 时关闭；`updateUrl` 留空时关闭更新检查。
 
 代理会以 `http_proxy`、`https_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`、
 `NODE_USE_ENV_PROXY=1` 注入 DSH 进程；`NO_PROXY` / `no_proxy` 排除回环地址。
@@ -201,15 +233,16 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 
 ## 已知限制
 
-- 未实现剪贴板图片粘贴、应用内自动更新、AppImage/Flatpak/发行版包和代码签名
+- 未实现剪贴板图片粘贴、AppImage/Flatpak/发行版包和代码签名
 - 点击通知会唤回窗口并回调页面，但具体会话跳转需要页面监听 `onNotificationClick` 后自行实现
 - 局域网分享仅支持 shell-first 模式，需要支持 `--host` / `--trusted-host` 的 DSH CLI
+- 应用更新默认没有发布源，且当前只支持替换独立可执行文件（Unix）；发布清单需使用 HTTPS 和 SHA-256
 - 未实现双应用分屏、应用图标切换，以及 macOS 专属的透明度/置顶/菜单栏功能
 - 外观由系统 GTK/WebKit 主题决定，不内置主题切换
 - 安装脚本只提供 Linux 桌面集成；其他平台的 Tauri 构建需另行打包
 
 ## 许可与致谢
 
-本项目使用 MIT License，见 `LICENSE`。图标与早期架构参考
-[`s3yf1337/dsh-desktop`](https://github.com/s3yf1337/dsh-desktop)（MIT）；其许可文本与声明见
-`THIRD_PARTY_NOTICES.md`。DSH Lite 是社区外壳，与 DeepSeek 无隶属关系。
+本项目使用 MIT License，见 `LICENSE`。早期架构参考
+[`s3yf1337/dsh-desktop`](https://github.com/s3yf1337/dsh-desktop)（MIT）；当前应用图标为 DSH Lite 原创绘制。
+其许可文本与声明见 `THIRD_PARTY_NOTICES.md`。DSH Lite 是社区外壳，与 DeepSeek 无隶属关系。

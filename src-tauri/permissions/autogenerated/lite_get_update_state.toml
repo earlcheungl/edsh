@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-get-update-state"
+description = "Enables the lite_get_update_state command without any pre-configured scope."
+commands.allow = ["lite_get_update_state"]
+
+[[permission]]
+identifier = "deny-lite-get-update-state"
+description = "Denies the lite_get_update_state command without any pre-configured scope."
+commands.deny = ["lite_get_update_state"]

@@ -17,8 +17,8 @@ tray integration are Linux-focused.
 - `src-tauri/src/main.rs` — client lifecycle, harness process management,
   windows, tray, downloads, navigation policy, notifications, IPC commands.
 - `src-tauri/src/settings_overlay.js` — settings control, panel, page
-  notification bridge and download toast injected into every client window
-  through an initialization script.
+  notification bridge, download toast and update badge/panel injected into
+  every client window through an initialization script.
 - `src-tauri/build.rs` / `capabilities/default.json` — declare the `lite_*`
   commands and allow only them plus the notification plugin's
   permission/notify commands for the local splash and loopback DSH origins;
@@ -26,8 +26,10 @@ tray integration are Linux-focused.
 - `plugin/` — optional DSH profile plugin (`dsh-lite-shell`) used for
   notifications in shell-first mode and the legacy plugin/direct launcher.
 - `dist/index.html` — local splash screen.
+- `src-tauri/icons/` — original app icon; `icon.svg` is the source for the
+  32/128/512 PNGs (regenerate with ImageMagick, `-depth 8 -strip`).
 - `scripts/` — install and isolated test helpers.
-- `packaging/` — desktop entry and config example.
+- `packaging/` — desktop entry, config example and update manifest example.
 
 ## Runtime contracts
 
@@ -96,6 +98,20 @@ tray integration are Linux-focused.
   requires a harness restart, which changes the port and token.
 - Never log the share URL or its token; verbose harness-ready logging must stay
   redacted.
+- Self-update takes no arguments from the page: the manifest URL comes only
+  from `DSH_LITE_UPDATE_URL` or config `updateUrl`, and the artifact URL must
+  use HTTPS (HTTP only for loopback) and provide a 64-character hex sha256.
+  Compare `build` when present, otherwise the version, require the checksum
+  before install, and write a temp file in the executable's directory before
+  replacing the running binary. The restart helper waits for the old PID,
+  drops direct/plugin mode environment variables, and execs the new binary.
+  Auto-check is throttled to 24 hours with a timestamp under
+  `XDG_STATE_HOME/dsh-lite`; never make the manifest/artifact URL page
+  configurable through the update commands.
+- Update state is emitted to `main` as `dsh-lite-update`; the overlay listens
+  for it, shows a badge on the gear button and renders the update section in
+  the settings panel. Keep the page-side update UI functional when the main
+  window is served from the LAN origin.
 - Node discovery should prefer a supported Node ≥ 24.9 without hard-coding
   machine-specific toolchain paths.
 

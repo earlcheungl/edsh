@@ -1,0 +1,10 @@
+{
+  "product": "DSH Lite",
+  "version": "0.1.1",
+  "build": 2,
+  "url": "https://example.com/downloads/dsh-lite-shell",
+  "sha256": "<64-character hex SHA-256 of the downloadable binary>",
+  "notes": ["中文更新说明"],
+  "notes_en": ["English release notes"],
+  "history": []
+}

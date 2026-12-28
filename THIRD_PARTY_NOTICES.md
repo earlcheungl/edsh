@@ -4,8 +4,9 @@ DSH Lite is an unofficial community shell and is not affiliated with DeepSeek.
 
 ## s3yf1337/dsh-desktop
 
-The application icons in `src-tauri/icons/` and parts of the launcher/plugin
-architecture are adapted from [s3yf1337/dsh-desktop](https://github.com/s3yf1337/dsh-desktop).
+Parts of the launcher/plugin architecture are adapted from
+[s3yf1337/dsh-desktop](https://github.com/s3yf1337/dsh-desktop). The current
+application icon is original artwork for DSH Lite.
 
 Copyright (c) 2026 s3yf1337
 
