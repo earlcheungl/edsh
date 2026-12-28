@@ -2,5 +2,6 @@
   "command": "npx -y @deepseek-ai/dsh@next web --port 0 --no-open",
   "proxy": "",
   "webNotifications": true,
-  "language": "system"
+  "language": "system",
+  "lanShare": false
 }

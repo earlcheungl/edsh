@@ -24,6 +24,8 @@
     "allow-lite-notify",
     "allow-lite-reveal-last-download",
     "allow-lite-set-web-notifications",
-    "allow-lite-set-language"
+    "allow-lite-set-language",
+    "allow-lite-get-lan-share",
+    "allow-lite-set-lan-share"
   ]
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem};
+use tauri::ipc::CapabilityBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
@@ -26,7 +28,10 @@ static RUN_GENERATION: AtomicUsize = AtomicUsize::new(0);
 const SETTINGS_SCRIPT: &str = include_str!("settings_overlay.js");
 const WEB_NOTIFICATIONS_KEY: &str = "webNotifications";
 const LANGUAGE_KEY: &str = "language";
+const LAN_SHARE_KEY: &str = "lanShare";
+const WEB_ARGS_ENV: &str = "DSH_LITE_WEB_ARGS";
 const DOWNLOAD_FINISHED_EVENT: &str = "dsh-lite-download-finished";
+const DEFAULT_CAPABILITY_JSON: &str = include_str!("../capabilities/default.json");
 /// Printed by the configured command before it runs. Everything the login
 /// shell emitted while reading its profile comes before this marker and is
 /// treated as startup noise.
@@ -38,7 +43,7 @@ export npm_config_loglevel=http
 export npm_config_prefer_offline=true
 export npm_config_audit=false
 export npm_config_fund=false
-if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open; fi"#;
+if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open $DSH_LITE_WEB_ARGS; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open $DSH_LITE_WEB_ARGS; fi"#;
 
 fn verbose_logging() -> bool {
     static VERBOSE: OnceLock<bool> = OnceLock::new();
@@ -81,6 +86,26 @@ struct DownloadState {
 struct TrayState {
     show_hide: Mutex<Option<MenuItem<tauri::Wry>>>,
     quit: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+#[derive(Default)]
+struct ShareState {
+    url: Mutex<Option<String>>,
+    lan_ip: Mutex<Option<String>>,
+    granted: Mutex<HashSet<String>>,
+}
+
+fn clear_share_state(app: &AppHandle) {
+    if let Some(share) = app.try_state::<ShareState>() {
+        *share
+            .url
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *share
+            .lan_ip
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -230,6 +255,292 @@ fn effective_language() -> String {
     }
 }
 
+fn lan_share_enabled() -> bool {
+    file_config()
+        .and_then(|config| config.get(LAN_SHARE_KEY).and_then(|value| value.as_bool()))
+        .unwrap_or(false)
+}
+
+fn set_lan_share_in_document(
+    document: &mut serde_json::Map<String, serde_json::Value>,
+    enabled: bool,
+) {
+    if enabled {
+        document.insert(LAN_SHARE_KEY.into(), serde_json::Value::Bool(true));
+    } else {
+        document.remove(LAN_SHARE_KEY);
+    }
+}
+
+fn usable_lan_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_link_local()
+        && ip != Ipv4Addr::BROADCAST
+        && !ip.is_multicast()
+}
+
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+fn is_virtual_interface(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "lo",
+        "docker",
+        "veth",
+        "virbr",
+        "br-",
+        "tun",
+        "tap",
+        "wg",
+        "zt",
+        "tailscale",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(unix)]
+fn interface_ipv4_addresses() -> Vec<(String, Ipv4Addr)> {
+    use std::ffi::CStr;
+
+    let mut results = Vec::new();
+    unsafe {
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut head) != 0 {
+            return results;
+        }
+        let mut cursor = head;
+        while !cursor.is_null() {
+            let ifa = &*cursor;
+            cursor = ifa.ifa_next;
+            if ifa.ifa_addr.is_null() {
+                continue;
+            }
+            if (*ifa.ifa_addr).sa_family as i32 != libc::AF_INET {
+                continue;
+            }
+            let flags = ifa.ifa_flags as i32;
+            let required = libc::IFF_UP | libc::IFF_RUNNING;
+            if flags & required != required || flags & libc::IFF_LOOPBACK != 0 {
+                continue;
+            }
+            let name = if ifa.ifa_name.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(ifa.ifa_name).to_string_lossy().into_owned()
+            };
+            let address = (*(ifa.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr;
+            let ip = Ipv4Addr::from(u32::from_be(address));
+            if usable_lan_ipv4(ip) && !is_virtual_interface(&name) {
+                results.push((name, ip));
+            }
+        }
+        libc::freeifaddrs(head);
+    }
+    results
+}
+
+#[cfg(not(unix))]
+fn interface_ipv4_addresses() -> Vec<(String, Ipv4Addr)> {
+    Vec::new()
+}
+
+fn route_lan_ipv4() -> Option<Ipv4Addr> {
+    if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+        if socket.connect("1.1.1.1:80").is_ok() {
+            if let Ok(address) = socket.local_addr() {
+                if let IpAddr::V4(ip) = address.ip() {
+                    if usable_lan_ipv4(ip) {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn primary_lan_ipv4() -> Option<Ipv4Addr> {
+    let route_ip = route_lan_ipv4();
+    let mut candidates = interface_ipv4_addresses();
+    if let Some(route_ip) = route_ip {
+        if candidates
+            .iter()
+            .any(|(_, candidate)| *candidate == route_ip)
+        {
+            return Some(route_ip);
+        }
+    }
+    candidates.sort_by_key(|(_, ip)| !is_private_ipv4(*ip));
+    candidates
+        .into_iter()
+        .find(|(_, ip)| usable_lan_ipv4(*ip))
+        .map(|(_, ip)| ip)
+        .or(route_ip)
+}
+
+fn command_accepts_web_args(command: &str) -> bool {
+    command.contains(WEB_ARGS_ENV) || safe_to_append_web_args(command)
+}
+
+fn safe_to_append_web_args(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty() || command.ends_with('\\') {
+        return false;
+    }
+    if command.contains('\n') || command.contains('\r') {
+        return false;
+    }
+    let risky = [";", "|", "&", "`", "$(", ">", "<", "#", "(", ")"];
+    !risky.iter().any(|token| command.contains(token))
+}
+
+fn shell_permissions() -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(DEFAULT_CAPABILITY_JSON)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("permissions")
+                .and_then(|permissions| permissions.as_array())
+                .cloned()
+        })
+        .map(|permissions| {
+            permissions
+                .into_iter()
+                .filter_map(|permission| permission.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn grant_lan_capability(app: &AppHandle, lan_ip: &str) {
+    let state = app.state::<ShareState>();
+    {
+        let mut granted = state
+            .granted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !granted.insert(lan_ip.to_string()) {
+            return;
+        }
+    }
+    let permissions = shell_permissions();
+    if permissions.is_empty() {
+        eprintln!("dsh-lite: cannot read shell permissions for LAN sharing");
+        return;
+    }
+    let mut capability = CapabilityBuilder::new(format!(
+        "lan-share-{}",
+        lan_ip.replace('.', "-").replace(':', "-")
+    ))
+    .window("main")
+    .local(false)
+    .remote(format!("http://{lan_ip}:*"));
+    for permission in permissions {
+        capability = capability.permission(permission);
+    }
+    if let Err(error) = app.add_capability(capability) {
+        eprintln!("dsh-lite: cannot grant LAN IPC capability: {error}");
+        state
+            .granted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(lan_ip);
+    }
+}
+
+fn render_qr_svg(data: &str) -> String {
+    let Ok(code) = qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M)
+    else {
+        return String::new();
+    };
+    let width = code.width();
+    let colors = code.to_colors();
+    let margin = 4usize;
+    let total = width + margin * 2;
+    let mut svg = String::with_capacity(total * total * 12);
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            svg,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" shape-rendering="crispEdges"><rect width="{total}" height="{total}" fill="#fff"/>"##
+        );
+        for (index, color) in colors.iter().enumerate() {
+            if *color != qrcode::Color::Dark {
+                continue;
+            }
+            let x = index % width + margin;
+            let y = index / width + margin;
+            let _ = write!(
+                svg,
+                r##"<rect x="{x}" y="{y}" width="1" height="1" fill="#000"/>"##
+            );
+        }
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+#[derive(serde::Serialize)]
+struct LanShareInfo {
+    supported: bool,
+    enabled: bool,
+    active: bool,
+    available: bool,
+    ip: String,
+    url: String,
+    command_ready: bool,
+    restart_required: bool,
+    qr_svg: String,
+}
+
+fn build_lan_share_info(app: &AppHandle) -> LanShareInfo {
+    let supported = SHELL_FIRST_MODE.load(Ordering::SeqCst);
+    let enabled = supported && lan_share_enabled();
+    let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
+    let command_ready = command_accepts_web_args(&command);
+    let current_ip = primary_lan_ipv4().map(|ip| ip.to_string());
+    let state = app.state::<ShareState>();
+    let active_ip = state
+        .lan_ip
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let url = state
+        .url
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let active = !active_ip.is_empty() && !url.is_empty();
+    let ip = if active_ip.is_empty() {
+        current_ip.clone().unwrap_or_default()
+    } else {
+        active_ip
+    };
+    let qr_svg = if active && !url.is_empty() {
+        render_qr_svg(&url)
+    } else {
+        String::new()
+    };
+    LanShareInfo {
+        supported,
+        enabled,
+        active,
+        available: current_ip.is_some(),
+        ip,
+        url,
+        command_ready,
+        restart_required: enabled != active,
+        qr_svg,
+    }
+}
+
 fn notification_permission(app: &AppHandle) -> String {
     app.notification()
         .permission_state()
@@ -355,6 +666,7 @@ fn append_status(app: &AppHandle, status: &Arc<Mutex<VecDeque<String>>>, line: &
 }
 
 fn stop_child(app: &AppHandle) {
+    clear_share_state(app);
     let state = app.state::<ChildState>();
     let mut guard = state
         .child
@@ -553,6 +865,33 @@ fn lite_set_language(app: AppHandle, language: String) -> Result<(), String> {
     write_config_document(document)?;
     refresh_tray_language(&app);
     Ok(())
+}
+
+#[tauri::command]
+fn lite_get_lan_share(app: AppHandle) -> LanShareInfo {
+    build_lan_share_info(&app)
+}
+
+#[tauri::command]
+fn lite_set_lan_share(app: AppHandle, enabled: bool) -> Result<LanShareInfo, String> {
+    if !SHELL_FIRST_MODE.load(Ordering::SeqCst) {
+        return Err("LAN sharing is only available in shell-first mode".to_string());
+    }
+    if enabled {
+        if primary_lan_ipv4().is_none() {
+            return Err("no usable LAN IPv4 address was found".to_string());
+        }
+        let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
+        if !command_accepts_web_args(&command) {
+            return Err(format!(
+                "the launch command must accept ${WEB_ARGS_ENV} or be a simple command line"
+            ));
+        }
+    }
+    let mut document = existing_config_document();
+    set_lan_share_in_document(&mut document, enabled);
+    write_config_document(document)?;
+    Ok(build_lan_share_info(&app))
 }
 
 #[tauri::command]
@@ -893,14 +1232,45 @@ fn spawn_harness(
     allowed_origin: Arc<Mutex<Option<String>>>,
     download_dir: PathBuf,
 ) {
-    let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
+    let configured = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let node_bin = find_node24_bin();
+    let lan_ip = if lan_share_enabled() {
+        primary_lan_ipv4()
+    } else {
+        None
+    };
+    let web_args = lan_ip
+        .map(|ip| format!("--host {ip} --trusted-host {ip}"))
+        .unwrap_or_default();
+    let apply_lan = !web_args.is_empty() && command_accepts_web_args(&configured);
+    let launch_command = if apply_lan && !configured.contains(WEB_ARGS_ENV) {
+        format!("{configured} {web_args}")
+    } else {
+        configured
+    };
+    let lan_ip_for_share = if apply_lan {
+        lan_ip.map(|ip| ip.to_string())
+    } else {
+        None
+    };
+    {
+        let share = app.state::<ShareState>();
+        *share
+            .url
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *share
+            .lan_ip
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = lan_ip_for_share;
+    }
+    let web_args_env = if apply_lan { web_args } else { String::new() };
     // The login shell writes profile warnings (bind, version-manager banners,
     // etc.) before our command runs. Emit a marker before the command so the
     // readers can drop that startup noise while keeping the harness output.
     let wrapped_command = format!(
-        "printf {START_MARKER_PRINTF} >&2; printf {START_MARKER_PRINTF}; {command}"
+        "printf {START_MARKER_PRINTF} >&2; printf {START_MARKER_PRINTF}; {launch_command}"
     );
 
     let mut cmd = Command::new(&shell);
@@ -909,6 +1279,7 @@ fn spawn_harness(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd.env("DSH_LITE_MANAGED_BY_SHELL", "1");
+    cmd.env(WEB_ARGS_ENV, web_args_env);
     if let Some(node_bin) = &node_bin {
         cmd.env("DSH_LITE_NODE_BIN", node_bin);
     }
@@ -936,6 +1307,7 @@ fn spawn_harness(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
+            clear_share_state(app);
             show_error(app, &format!("Failed to start DeepSeek Harness: {error}"));
             return;
         }
@@ -1038,6 +1410,30 @@ fn spawn_harness(
                             if let Ok(mut slot) = allowed.lock() {
                                 *slot = Some(url.origin().ascii_serialization());
                             }
+                            let share_state = handle.state::<ShareState>();
+                            let lan_ip = share_state
+                                .lan_ip
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .clone();
+                            if let Some(lan_ip) = lan_ip {
+                                if url.host_str() == Some(lan_ip.as_str()) {
+                                    grant_lan_capability(&handle, &lan_ip);
+                                    *share_state
+                                        .url
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                        Some(raw.to_string());
+                                } else {
+                                    // The launch command did not apply the LAN
+                                    // arguments; do not advertise a loopback URL.
+                                    *share_state
+                                        .lan_ip
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                        None;
+                                }
+                            }
                             if verbose_logging() {
                                 println!("dsh-lite: harness ready at {}", redact_tokens(raw));
                             }
@@ -1107,6 +1503,7 @@ fn spawn_harness(
             if QUITTING.load(Ordering::SeqCst) || RUN_GENERATION.load(Ordering::SeqCst) != generation {
                 return;
             }
+            clear_share_state(&handle);
             let errors: Vec<String> = last
                 .lock()
                 .map(|buffer| buffer.iter().cloned().collect())
@@ -1329,6 +1726,7 @@ fn main() {
         .manage(ChildState::default())
         .manage(DownloadState::default())
         .manage(TrayState::default())
+        .manage(ShareState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_window(app);
         }))
@@ -1352,6 +1750,8 @@ fn main() {
             lite_reveal_last_download,
             lite_set_web_notifications,
             lite_set_language,
+            lite_get_lan_share,
+            lite_set_lan_share,
         ])
         .on_page_load(|_webview, payload| {
             if !verbose_logging() {

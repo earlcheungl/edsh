@@ -12,6 +12,8 @@ fn main() {
                 "lite_reveal_last_download",
                 "lite_set_web_notifications",
                 "lite_set_language",
+                "lite_get_lan_share",
+                "lite_set_lan_share",
             ]),
         ),
     )

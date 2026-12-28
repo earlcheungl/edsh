@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-get-lan-share"
+description = "Enables the lite_get_lan_share command without any pre-configured scope."
+commands.allow = ["lite_get_lan_share"]
+
+[[permission]]
+identifier = "deny-lite-get-lan-share"
+description = "Denies the lite_get_lan_share command without any pre-configured scope."
+commands.deny = ["lite_get_lan_share"]

@@ -43,6 +43,24 @@
       statusNotifyOn: "网页通知已开启",
       statusNotifyOffState: "网页通知已关闭",
       statusNotifyToggleFailed: "切换网页通知失败：",
+      lanLabel: "局域网分享",
+      lanHint: "开启后 DSH 会绑定当前局域网 IPv4，同一 Wi-Fi 下的设备可用链接或二维码访问。切换会自动重启 DSH，正在运行的任务会中断。",
+      lanOnlyShellFirst: "局域网分享仅在 shell-first 模式可用。",
+      lanUnavailable: "未找到可用的局域网 IPv4 地址。",
+      lanCommandMissing: "当前启动命令不会接收局域网参数；请使用默认命令，或在命令中引用 $DSH_LITE_WEB_ARGS。",
+      lanActive: "局域网分享已开启",
+      lanUrlLabel: "分享链接（含访问令牌）",
+      lanQrAlt: "局域网分享二维码",
+      lanNote: "链接包含访问令牌，请只分享给你信任的人和网络。",
+      copyLink: "复制链接",
+      copied: "已复制",
+      copyFailed: "复制失败，请手动选择链接复制",
+      statusLanRestarting: "正在重启以应用局域网分享…",
+      statusLanEnabled: "局域网分享已开启；正在重启并重新绑定 DSH…",
+      statusLanDisabled: "局域网分享已关闭；正在重启并恢复回环监听…",
+      statusLanSaved: "局域网分享设置已保存",
+      statusLanFailed: "切换局域网分享失败：",
+      statusLanRestartFailed: "局域网分享已保存，但重启失败：",
       statusLanguageChanging: "正在切换语言…",
       statusLanguageChanged: "语言已切换",
       statusLanguageFailed: "切换语言失败：",
@@ -91,6 +109,24 @@
       statusNotifyOn: "Web notifications enabled",
       statusNotifyOffState: "Web notifications disabled",
       statusNotifyToggleFailed: "Failed to change web notifications: ",
+      lanLabel: "LAN sharing",
+      lanHint: "Binds DSH to the current LAN IPv4 so devices on the same Wi-Fi can open the link or QR code. Toggling restarts DSH and interrupts running tasks.",
+      lanOnlyShellFirst: "LAN sharing is only available in shell-first mode.",
+      lanUnavailable: "No usable LAN IPv4 address was found.",
+      lanCommandMissing: "The launch command does not accept LAN arguments; use the default command or reference $DSH_LITE_WEB_ARGS in it.",
+      lanActive: "LAN sharing is on",
+      lanUrlLabel: "Share link (contains an access token)",
+      lanQrAlt: "LAN sharing QR code",
+      lanNote: "The link contains an access token; share it only with people and networks you trust.",
+      copyLink: "Copy link",
+      copied: "Copied",
+      copyFailed: "Copy failed; select the link and copy it manually",
+      statusLanRestarting: "Restarting to apply LAN sharing…",
+      statusLanEnabled: "LAN sharing enabled; restarting and rebinding DSH…",
+      statusLanDisabled: "LAN sharing disabled; restarting and returning to loopback…",
+      statusLanSaved: "LAN sharing setting saved",
+      statusLanFailed: "Failed to change LAN sharing: ",
+      statusLanRestartFailed: "LAN sharing saved, but restart failed: ",
       statusLanguageChanging: "Changing language…",
       statusLanguageChanged: "Language changed",
       statusLanguageFailed: "Failed to change language: ",
@@ -126,6 +162,29 @@
     if (next === currentLanguage) return false;
     currentLanguage = next;
     return true;
+  }
+
+  function copyToClipboard(text) {
+    function fallback() {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+      document.body.appendChild(area);
+      area.select();
+      let copied = false;
+      try {
+        copied = document.execCommand("copy");
+      } catch (_error) {
+        copied = false;
+      }
+      area.remove();
+      return copied ? Promise.resolve(true) : Promise.reject(new Error("copy failed"));
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).then(() => true).catch(fallback);
+    }
+    return fallback();
   }
 
   function invoke(command, args) {
@@ -354,6 +413,47 @@
     const notifyHint = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
     const permissionHint = el("div", "margin:0 0 10px;font-size:12px;color:#e0b060;white-space:pre-wrap;");
 
+    const lanRow = el(
+      "label",
+      "display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-size:13px;color:#c9c9d1;cursor:pointer;",
+    );
+    const lanInput = el("input", "margin:2px 0 0;accent-color:#4d5bd8;");
+    lanInput.type = "checkbox";
+    const lanText = el("span", "", "");
+    lanRow.appendChild(lanInput);
+    lanRow.appendChild(lanText);
+    const lanHint = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
+    const lanWarning = el("div", "margin:0 0 6px;font-size:12px;color:#e0b060;white-space:pre-wrap;display:none;");
+    const lanShareBox = el(
+      "div",
+      "margin:6px 0 10px;padding:10px;border:1px solid #3a3a42;border-radius:8px;background:#151518;display:none;",
+    );
+    const lanActiveText = el("div", "margin:0 0 8px;font-size:13px;color:#c9c9d1;font-weight:600;");
+    const lanQr = el(
+      "img",
+      "display:block;width:180px;height:180px;margin:0 auto 8px;background:#fff;border-radius:4px;padding:4px;",
+    );
+    const lanUrlLabel = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;");
+    const lanUrlInput = el(
+      "input",
+      "width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #3a3a42;border-radius:6px;background:#111114;color:#eee;font:11px ui-monospace,monospace;",
+    );
+    lanUrlInput.type = "text";
+    lanUrlInput.readOnly = true;
+    const lanCopyRow = el("div", "display:flex;gap:8px;align-items:center;margin-top:8px;");
+    const lanCopyBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 10px;background:#26262c;color:#eee;",
+    );
+    const lanNote = el("div", "margin-top:8px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
+    lanCopyRow.appendChild(lanCopyBtn);
+    lanShareBox.appendChild(lanActiveText);
+    lanShareBox.appendChild(lanQr);
+    lanShareBox.appendChild(lanUrlLabel);
+    lanShareBox.appendChild(lanUrlInput);
+    lanShareBox.appendChild(lanCopyRow);
+    lanShareBox.appendChild(lanNote);
+
     const hint = el("div", "margin:6px 0 10px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
     const buttons = el("div", "display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;");
     const testNotifyBtn = el(
@@ -394,11 +494,17 @@
     panel.appendChild(notifyHint);
     panel.appendChild(permissionHint);
     panel.appendChild(hint);
+    panel.appendChild(lanRow);
+    panel.appendChild(lanHint);
+    panel.appendChild(lanWarning);
+    panel.appendChild(lanShareBox);
     panel.appendChild(buttons);
     panel.appendChild(status);
     root.appendChild(overlay);
 
     let lastInfo = null;
+    let lastLanInfo = null;
+    let currentLanUrl = "";
 
     function applyTexts(info) {
       title.textContent = t("panelTitle");
@@ -412,6 +518,14 @@
       saveBtn.textContent = t("save");
       restartBtn.textContent = t("restart");
       quitBtn.textContent = t("quit");
+      lanText.textContent = t("lanLabel");
+      lanHint.textContent = t("lanHint");
+      lanActiveText.textContent = t("lanActive");
+      lanUrlLabel.textContent = t("lanUrlLabel");
+      lanCopyBtn.textContent = t("copyLink");
+      lanNote.textContent = t("lanNote");
+      lanQr.alt = t("lanQrAlt");
+      lanQr.title = t("lanQrAlt");
 
       const optionLabels = {
         system: t("languageSystem"),
@@ -445,6 +559,60 @@
       return notifyInput.checked;
     }
 
+    function applyLanInfo(info) {
+      lastLanInfo = info;
+      if (!info) {
+        lanInput.checked = false;
+        lanInput.disabled = true;
+        lanWarning.textContent = "";
+        lanWarning.style.display = "none";
+        lanShareBox.style.display = "none";
+        currentLanUrl = "";
+        lanUrlInput.value = "";
+        lanQr.removeAttribute("src");
+        return;
+      }
+      lanInput.checked = Boolean(info.enabled);
+      lanInput.disabled = !info.supported;
+      let warning = "";
+      if (!info.supported) warning = t("lanOnlyShellFirst");
+      else if (!info.command_ready) warning = t("lanCommandMissing");
+      else if (!info.available) warning = t("lanUnavailable");
+      lanWarning.textContent = warning;
+      lanWarning.style.display = warning ? "block" : "none";
+      currentLanUrl = info.url || "";
+      lanUrlInput.value = currentLanUrl;
+      if (info.active && currentLanUrl) {
+        lanShareBox.style.display = "block";
+        if (info.qr_svg) {
+          lanQr.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(info.qr_svg);
+          lanQr.style.display = "block";
+        } else {
+          lanQr.removeAttribute("src");
+          lanQr.style.display = "none";
+        }
+      } else {
+        lanShareBox.style.display = "none";
+        lanQr.removeAttribute("src");
+      }
+    }
+
+    function refreshLan() {
+      invoke("lite_get_lan_share")
+        .then((info) => {
+          applyLanInfo(info);
+        })
+        .catch((error) => {
+          applyLanInfo(null);
+          lanWarning.textContent = t("statusLanFailed") + error;
+          lanWarning.style.display = "block";
+        });
+    }
+
+    function applyLanWarningForLanguage() {
+      if (lastLanInfo) applyLanInfo(lastLanInfo);
+    }
+
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) overlay.remove();
     });
@@ -454,7 +622,9 @@
     });
 
     applyTexts(null);
+    applyLanInfo(null);
     languageSelect.value = "system";
+    refreshLan();
 
     invoke("lite_get_settings")
       .then((info) => {
@@ -484,6 +654,7 @@
           languageSelect.value =
             info.language === "zh" || info.language === "en" ? info.language : "system";
           applyTexts(info);
+          applyLanWarningForLanguage();
           status.textContent = t("statusLanguageChanged");
         })
         .catch((error) => {
@@ -501,6 +672,44 @@
         .catch((error) => {
           notifyInput.checked = !enabled;
           status.textContent = t("statusNotifyToggleFailed") + error;
+      });
+    });
+
+    lanInput.addEventListener("change", () => {
+      const enabled = lanInput.checked;
+      status.textContent = t("statusLanRestarting");
+      invoke("lite_set_lan_share", { enabled: enabled })
+        .then((info) => {
+          applyLanInfo(info);
+          if (info.supported && info.restart_required) {
+            status.textContent = enabled ? t("statusLanEnabled") : t("statusLanDisabled");
+            return invoke("lite_restart_harness").catch((error) => {
+              status.textContent = t("statusLanRestartFailed") + error;
+            });
+          }
+          status.textContent = t("statusLanSaved");
+          return undefined;
+        })
+        .catch((error) => {
+          lanInput.checked = !enabled;
+          status.textContent = t("statusLanFailed") + error;
+        });
+    });
+
+    lanCopyBtn.addEventListener("click", () => {
+      if (!currentLanUrl) return;
+      copyToClipboard(currentLanUrl)
+        .then(() => {
+          status.textContent = t("copied");
+          lanCopyBtn.textContent = t("copied");
+          setTimeout(() => {
+            if (lanCopyBtn.isConnected) lanCopyBtn.textContent = t("copyLink");
+          }, 1500);
+        })
+        .catch(() => {
+          status.textContent = t("copyFailed");
+          lanUrlInput.focus();
+          lanUrlInput.select();
         });
     });
 

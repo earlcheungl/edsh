@@ -25,6 +25,7 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 - 始终可见的图标式设置按钮：固定在窗口右下角，只显示齿轮图标，支持键盘焦点和 tooltip
 - 设置面板：编辑启动命令、HTTP 代理、语言与网页通知开关，保存、保存并重启、退出外壳、发送测试通知
 - 页面通知桥：`window.dshShell.notify(title, body, { sessionId })`；点击通知会唤回窗口并回调页面
+- 局域网分享：在设置中开启后，把 DSH 绑定到当前局域网 IPv4，并在应用内显示二维码与可复制的分享链接
 - 界面中英双语：默认跟随系统，可在设置中即时切换；托盘菜单同步更新
 - 原生托盘（显示/隐藏、退出）；默认关闭到托盘，无托盘时关闭即退出
 - 单实例、窗口尺寸/位置/最大化持久化
@@ -34,7 +35,7 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 
 ## 快速开始
 
-从源码构建需要 Rust、Node.js ≥ 24.9，以及 Linux 上的 GTK3 / WebKitGTK 4.1 开发包。
+从源码构建需要 Rust ≥ 1.85、Node.js ≥ 24.9，以及 Linux 上的 GTK3 / WebKitGTK 4.1 开发包。
 托盘依赖 `libayatana-appindicator` 或发行版等效包。常见 Debian/Ubuntu 包名为
 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`；
 Fedora 对应 `webkit2gtk4.1-devel`、`gtk3-devel`、`libayatana-appindicator-gtk3-devel`。
@@ -72,6 +73,7 @@ profile `package.json`，不会改动 DSH 保留的 `desktop` profile。
 - **HTTP 代理**：可选，例如 `http://127.0.0.1:7890`
 - **语言**：跟随系统 / 中文 / English，切换后界面与托盘菜单立即生效
 - **网页通知**：控制页面通过 `window.dshShell.notify()` 发出的系统通知；面板同时显示系统权限状态，被拒绝时提示去系统设置开启
+- **局域网分享**：绑定当前局域网 IPv4，显示二维码、分享链接和“复制链接”；切换会重启 DSH 并中断正在运行的任务
 - **保存** / **保存并重启**：重启会在进程内停止旧 DSH、销毁窗口、重建启动页并重新启动 DSH
 - **退出 DSH Lite**：同步停止 DSH 进程组后退出
 - **发送测试通知**
@@ -98,6 +100,17 @@ window.addEventListener("dshshell:notification-click", (event) => {
 标准 `new Notification()` 由 Tauri 通知插件直接处理，不受“网页通知”开关控制；需要统一开关时请使用
 `window.dshShell.notify()`。
 
+## 局域网分享
+
+在设置面板打开“局域网分享”后，外壳会用当前主局域网 IPv4 启动 DSH，主窗口和分享链接都使用该地址。
+面板会显示二维码和包含访问令牌的分享链接，可以直接复制；同一 Wi-Fi / 局域网内的手机或电脑扫码或打开链接即可访问。
+切换开关会自动重启 DSH，正在运行的任务会中断；重启后端口和令牌会更新，旧链接失效。
+
+该功能只在 shell-first 模式可用，并要求所用 DSH CLI 支持 `--host` 与 `--trusted-host`（DSH 0.4.x）。
+外壳通过环境变量 `DSH_LITE_WEB_ARGS` 传递局域网参数：默认命令已经引用它，简单的单行自定义命令会被自动追加参数；
+其他自定义命令请在命令中保留未加引号的 `$DSH_LITE_WEB_ARGS`，否则局域网分享无法生效。
+分享链接等同于可访问该 DSH 的凭据，请只在信任的人和网络中分享。
+
 启动命令优先级（高到低）：
 
 1. 环境变量 `DSH_LITE_COMMAND`
@@ -112,13 +125,14 @@ export npm_config_loglevel=http
 export npm_config_prefer_offline=true
 export npm_config_audit=false
 export npm_config_fund=false
-if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open; fi
+if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open $DSH_LITE_WEB_ARGS; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open $DSH_LITE_WEB_ARGS; fi
 ```
 
 自定义命令必须向标准输出打印形如 `dsh web: http://127.0.0.1:<port>/?token=...` 的就绪行，
 建议使用 `--port 0 --no-open`。启动前外壳会寻找 Node ≥ 24.9（环境变量 `DSH_LITE_NODE_BIN`、
 nvm、fnm、mise、asdf、Volta、常见 bin 目录及 `PATH`），并把找到的目录通过
-`DSH_LITE_NODE_BIN` 注入启动环境。
+`DSH_LITE_NODE_BIN` 注入启动环境。使用局域网分享时，外壳还会把 `DSH_LITE_WEB_ARGS` 设为
+`--host <局域网 IPv4> --trusted-host <局域网 IPv4>`（未开启时为空）。
 
 配置示例：
 
@@ -127,18 +141,21 @@ nvm、fnm、mise、asdf、Volta、常见 bin 目录及 `PATH`），并把找到�
   "command": "npx -y @deepseek-ai/dsh@next web --port 0 --no-open",
   "proxy": "http://127.0.0.1:7890",
   "webNotifications": true,
-  "language": "zh"
+  "language": "zh",
+  "lanShare": false
 }
 ```
 
-`language` 可省略（跟随系统）或设为 `zh` / `en`；`webNotifications` 省略时默认开启。
+`language` 可省略（跟随系统）或设为 `zh` / `en`；`webNotifications` 省略时默认开启；
+`lanShare` 省略或为 `false` 时关闭。
 
 代理会以 `http_proxy`、`https_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`、
 `NODE_USE_ENV_PROXY=1` 注入 DSH 进程；`NO_PROXY` / `no_proxy` 排除回环地址。
 
 配置文件与页面共享一个受控的 Tauri IPC 面：仅 `main`、`splash` 窗口以及
 `http://127.0.0.1:*`、`http://localhost:*` 页面可调用设置、重启、退出、通知与下载提示相关的
-`lite_*` 命令，以及通知插件自身的权限/通知命令，不暴露任意 shell 接口。
+`lite_*` 命令，以及通知插件自身的权限/通知命令。开启局域网分享时，外壳会在运行时为当前
+`http://<局域网 IPv4>:*` 的 `main` 窗口追加同等权限；不暴露任意 shell 接口。
 
 ## 启动、退出与兼容模式
 
@@ -186,7 +203,8 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 
 - 未实现剪贴板图片粘贴、应用内自动更新、AppImage/Flatpak/发行版包和代码签名
 - 点击通知会唤回窗口并回调页面，但具体会话跳转需要页面监听 `onNotificationClick` 后自行实现
-- 未实现局域网扫码分享、双应用分屏、应用图标切换，以及 macOS 专属的透明度/置顶/菜单栏功能
+- 局域网分享仅支持 shell-first 模式，需要支持 `--host` / `--trusted-host` 的 DSH CLI
+- 未实现双应用分屏、应用图标切换，以及 macOS 专属的透明度/置顶/菜单栏功能
 - 外观由系统 GTK/WebKit 主题决定，不内置主题切换
 - 安装脚本只提供 Linux 桌面集成；其他平台的 Tauri 构建需另行打包
 

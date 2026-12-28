@@ -5,7 +5,8 @@
 `edsh` is a Tauri v2 native shell around the official DeepSeek Harness (DSH)
 web application. The app name shown to users is DSH Lite. It does not bundle or
 modify DSH: it launches the user's configured command and hosts the resulting
-loopback web UI in the system WebView.
+web UI in the system WebView (loopback by default, or the LAN address when the
+user enables LAN sharing).
 
 Supported primary target: Linux desktop (GTK3 + WebKitGTK 4.1). The Tauri code
 avoids platform-specific shortcuts where possible, but install scripts and
@@ -20,7 +21,8 @@ tray integration are Linux-focused.
   through an initialization script.
 - `src-tauri/build.rs` / `capabilities/default.json` — declare the `lite_*`
   commands and allow only them plus the notification plugin's
-  permission/notify commands for the local splash and loopback DSH origins.
+  permission/notify commands for the local splash and loopback DSH origins;
+  `ShareState` adds the same permissions at runtime for the active LAN origin.
 - `plugin/` — optional DSH profile plugin (`dsh-lite-shell`) used for
   notifications in shell-first mode and the legacy plugin/direct launcher.
 - `dist/index.html` — local splash screen.
@@ -67,10 +69,10 @@ tray integration are Linux-focused.
 - Remote IPC is intentionally narrow: only settings, restart, quit, download
   reveal and notification commands (plus the notification plugin's
   permission/notify commands), and only for `main`/`splash` and loopback
-  origins. `lite_reveal_last_download` opens only the last stored download
-  directory; never accept a path from the page. Never expose arbitrary
-  commands, filesystem access, or unrestricted shell capability to the web
-  page.
+  origins plus the active LAN origin of `main`. `lite_reveal_last_download`
+  opens only the last stored download directory; never accept a path from the
+  page. Never expose arbitrary commands, filesystem access, or unrestricted
+  shell capability to the web page.
 - Settings are merged into the existing config document, so keys owned by
   other features survive a panel save. The panel owns `webNotifications`
   (the `window.dshShell.notify` toggle) and `language` (`zh` / `en`, absent =
@@ -79,6 +81,21 @@ tray integration are Linux-focused.
 - On a successful download, store the path and emit
   `dsh-lite-download-finished` to `main`; the overlay shows the completion
   toast and its reveal button.
+- LAN sharing uses DSH's native `--host <lan-ip> --trusted-host <lan-ip>`
+  flags forwarded through `DSH_LITE_WEB_ARGS`. Keep the default command
+  referencing that variable; append the flags at launch for simple single-line
+  commands that do not reference it, and leave other custom commands alone so
+  LAN sharing stays inactive instead of breaking their shell syntax. The
+  setting is shell-first only.
+- When a LAN launch is active, the harness ready URL must use the chosen LAN
+  IP. Store its tokenized URL only then, expose it through
+  `lite_get_lan_share` with a locally generated SVG QR, and add a runtime
+  Tauri capability for `http://<lan-ip>:*` on the `main` window with the same
+  permissions as `capabilities/default.json` before the window loads. Without
+  that capability the overlay IPC fails on the LAN origin. Toggling `lanShare`
+  requires a harness restart, which changes the port and token.
+- Never log the share URL or its token; verbose harness-ready logging must stay
+  redacted.
 - Node discovery should prefer a supported Node ≥ 24.9 without hard-coding
   machine-specific toolchain paths.
 
