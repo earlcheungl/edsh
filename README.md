@@ -142,6 +142,9 @@ window.addEventListener("dshshell:notification-click", (event) => {
 替换前请确认当前程序目录可写；安装会中断正在运行的 DSH 任务。发布渠道、签名和打包格式确定后，只需补上更新源
 和对应的分发产物，当前检查和下载/安装逻辑可以直接复用。
 
+Linux 上程序启动时会同步已安装的桌面图标与当前内嵌图标，并在需要时刷新 `hicolor` 图标缓存；安装脚本也会安装
+32/128/512 三种尺寸的图标并刷新缓存。
+
 启动命令优先级（高到低）：
 
 1. 环境变量 `DSH_LITE_COMMAND`
@@ -164,6 +167,7 @@ if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web
 nvm、fnm、mise、asdf、Volta、常见 bin 目录及 `PATH`），并把找到的目录通过
 `DSH_LITE_NODE_BIN` 注入启动环境。使用局域网分享时，外壳还会把 `DSH_LITE_WEB_ARGS` 设为
 `--host <局域网 IPv4> --trusted-host <局域网 IPv4>`（未开启时为空）。
+旧版本保存的默认命令会自动按当前默认命令处理，无需手动修改。
 
 配置示例：
 

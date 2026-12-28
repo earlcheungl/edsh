@@ -112,8 +112,9 @@ chmod +x "$DSH_HOME/bin/dsh-lite-shell"
 DSH_HOME_ABS="$(cd "$DSH_HOME" && pwd)"
 LOCAL_BIN="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/128x128/apps"
-mkdir -p "$LOCAL_BIN" "$APP_DIR" "$ICON_DIR"
+ICON_ROOT="$HOME/.local/share/icons/hicolor"
+mkdir -p "$LOCAL_BIN" "$APP_DIR" \
+  "$ICON_ROOT/32x32/apps" "$ICON_ROOT/128x128/apps" "$ICON_ROOT/512x512/apps"
 LAUNCHER="$LOCAL_BIN/dsh-lite"
 cat > "$LAUNCHER" <<LAUNCHER_EOF
 #!/usr/bin/env bash
@@ -123,10 +124,18 @@ exec "$DSH_HOME_ABS/bin/dsh-lite-shell" "\$@"
 LAUNCHER_EOF
 chmod +x "$LAUNCHER"
 
-cp -f "$ROOT/src-tauri/icons/128x128.png" "$ICON_DIR/dev.ecl.dsh-lite.png"
+cp -f "$ROOT/src-tauri/icons/32x32.png" "$ICON_ROOT/32x32/apps/dev.ecl.dsh-lite.png"
+cp -f "$ROOT/src-tauri/icons/128x128.png" "$ICON_ROOT/128x128/apps/dev.ecl.dsh-lite.png"
+cp -f "$ROOT/src-tauri/icons/icon.png" "$ICON_ROOT/512x512/apps/dev.ecl.dsh-lite.png"
 DESKTOP_SRC="$ROOT/packaging/dev.ecl.dsh-lite.desktop.in"
 if [ -f "$DESKTOP_SRC" ]; then
   sed -e "s|@EXEC@|$LAUNCHER|g" -e "s|@ICON@|dev.ecl.dsh-lite|g" "$DESKTOP_SRC" > "$APP_DIR/dev.ecl.dsh-lite.desktop"
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$ICON_ROOT" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
 echo "installed plugin into $PROFILE"

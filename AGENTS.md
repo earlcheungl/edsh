@@ -89,6 +89,10 @@ tray integration are Linux-focused.
   commands that do not reference it, and leave other custom commands alone so
   LAN sharing stays inactive instead of breaking their shell syntax. The
   setting is shell-first only.
+- Normalize the legacy default command (the old default without
+  `DSH_LITE_WEB_ARGS`) to the current default when reading either the
+  environment or config command. Existing saved defaults must keep working
+  with LAN sharing without asking the user to edit them.
 - When a LAN launch is active, the harness ready URL must use the chosen LAN
   IP. Store its tokenized URL only then, expose it through
   `lite_get_lan_share` with a locally generated SVG QR, and add a runtime
@@ -112,6 +116,11 @@ tray integration are Linux-focused.
   for it, shows a badge on the gear button and renders the update section in
   the settings panel. Keep the page-side update UI functional when the main
   window is served from the LAN origin.
+- On Linux startup, if desktop integration already exists, sync the installed
+  hicolor PNGs from the embedded 32/128/512 icons and refresh
+  `icon-theme.cache` when it is older than the icon. `scripts/install.sh`
+  installs all three sizes and refreshes the icon/desktop caches; do not
+  create integration when no installed icon exists.
 - Node discovery should prefer a supported Node ≥ 24.9 without hard-coding
   machine-specific toolchain paths.
 

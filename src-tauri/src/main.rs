@@ -44,6 +44,9 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const UPDATE_CHECK_SECONDS: u64 = 24 * 60 * 60;
 const USER_AGENT: &str = concat!("DSH-Lite/", env!("CARGO_PKG_VERSION"));
+const APP_ICON_32: &[u8] = include_bytes!("../icons/32x32.png");
+const APP_ICON_128: &[u8] = include_bytes!("../icons/128x128.png");
+const APP_ICON_512: &[u8] = include_bytes!("../icons/icon.png");
 /// Printed by the configured command before it runs. Everything the login
 /// shell emitted while reading its profile comes before this marker and is
 /// treated as startup noise.
@@ -56,6 +59,15 @@ export npm_config_prefer_offline=true
 export npm_config_audit=false
 export npm_config_fund=false
 if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open $DSH_LITE_WEB_ARGS; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open $DSH_LITE_WEB_ARGS; fi"#;
+
+/// The default command saved by builds before LAN sharing existed. Treat it as
+/// the current default so stored configurations do not block LAN sharing.
+const LEGACY_DEFAULT_COMMAND: &str = r#"if [ -n "${DSH_LITE_NODE_BIN:-}" ] && [ -d "$DSH_LITE_NODE_BIN" ]; then export PATH="$DSH_LITE_NODE_BIN:$PATH"; fi
+export npm_config_loglevel=http
+export npm_config_prefer_offline=true
+export npm_config_audit=false
+export npm_config_fund=false
+if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open; fi"#;
 
 fn verbose_logging() -> bool {
     static VERBOSE: OnceLock<bool> = OnceLock::new();
@@ -78,6 +90,65 @@ fn silence_known_glib_noise() {
         false,
         |_domain: Option<&str>, _level: glib::LogLevel, _message: &str| {},
     );
+}
+
+#[cfg(target_os = "linux")]
+fn sync_desktop_icons() {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let hicolor = home.join(".local/share/icons/hicolor");
+    let installed = [
+        ("32x32/apps/dev.ecl.dsh-lite.png", APP_ICON_32),
+        ("128x128/apps/dev.ecl.dsh-lite.png", APP_ICON_128),
+        ("512x512/apps/dev.ecl.dsh-lite.png", APP_ICON_512),
+    ];
+    let mut changed = false;
+    for (relative, current) in installed {
+        let path = hicolor.join(relative);
+        if !path.is_file() {
+            // Only refresh a desktop integration that is already installed.
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(existing) if existing == current => {}
+            _ => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if std::fs::write(&path, current).is_ok() {
+                    changed = true;
+                }
+            }
+        }
+    }
+    let icon = hicolor.join("128x128/apps/dev.ecl.dsh-lite.png");
+    if !icon.is_file() {
+        return;
+    }
+    let cache = hicolor.join("icon-theme.cache");
+    let icon_modified = std::fs::metadata(&icon)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    let cache_modified = std::fs::metadata(&cache)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    let stale = match (icon_modified, cache_modified) {
+        (Some(icon_time), Some(cache_time)) => icon_time > cache_time,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if !changed && !stale {
+        return;
+    }
+    let _ = Command::new("gtk-update-icon-cache")
+        .arg("-f")
+        .arg("-t")
+        .arg(&hicolor)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// The harness process launched in shell-first mode (None in plugin/direct mode).
@@ -1491,7 +1562,13 @@ fn file_proxy() -> Option<String> {
 }
 
 fn configured_command() -> Option<String> {
-    env_command().or_else(file_command)
+    env_command().or_else(file_command).map(|command| {
+        if command.trim() == LEGACY_DEFAULT_COMMAND.trim() {
+            DEFAULT_COMMAND.to_string()
+        } else {
+            command
+        }
+    })
 }
 
 fn write_config_document(
@@ -2481,6 +2558,8 @@ fn schedule_selftest_close(handle: AppHandle) {
 fn main() {
     #[cfg(target_os = "linux")]
     silence_known_glib_noise();
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(sync_desktop_icons);
 
     let raw_external_url = std::env::var("DSH_LITE_URL")
         .ok()
