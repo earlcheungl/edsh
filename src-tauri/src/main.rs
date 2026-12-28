@@ -40,6 +40,11 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Bump for every release. The update manifest compares this build number
 /// when present, so same-version hotfixes can still be delivered.
 const APP_BUILD: u64 = 1;
+/// Keep in sync with the `identifier` in tauri.conf.json, the desktop entry
+/// installed by scripts/install.sh and the embedded hicolor icon names.
+/// GTK3 derives the Wayland `app_id` (and X11 WM_CLASS) from GLib's program
+/// name, not from the GtkApplication ID, so main() sets this explicitly.
+const APP_ID: &str = "dev.ecl.dsh-lite";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const UPDATE_CHECK_SECONDS: u64 = 24 * 60 * 60;
@@ -99,9 +104,9 @@ fn sync_desktop_icons() {
     };
     let hicolor = home.join(".local/share/icons/hicolor");
     let installed = [
-        ("32x32/apps/dev.ecl.dsh-lite.png", APP_ICON_32),
-        ("128x128/apps/dev.ecl.dsh-lite.png", APP_ICON_128),
-        ("512x512/apps/dev.ecl.dsh-lite.png", APP_ICON_512),
+        (format!("32x32/apps/{APP_ID}.png"), APP_ICON_32),
+        (format!("128x128/apps/{APP_ID}.png"), APP_ICON_128),
+        (format!("512x512/apps/{APP_ID}.png"), APP_ICON_512),
     ];
     let mut changed = false;
     for (relative, current) in installed {
@@ -122,7 +127,7 @@ fn sync_desktop_icons() {
             }
         }
     }
-    let icon = hicolor.join("128x128/apps/dev.ecl.dsh-lite.png");
+    let icon = hicolor.join(format!("128x128/apps/{APP_ID}.png"));
     if !icon.is_file() {
         return;
     }
@@ -2556,6 +2561,8 @@ fn schedule_selftest_close(handle: AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    glib::set_prgname(Some(APP_ID));
     #[cfg(target_os = "linux")]
     silence_known_glib_noise();
     #[cfg(target_os = "linux")]

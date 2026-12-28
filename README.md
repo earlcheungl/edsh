@@ -30,6 +30,7 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 - 界面中英双语：默认跟随系统，可在设置中即时切换；托盘菜单同步更新
 - 原生托盘（显示/隐藏、退出）；默认关闭到托盘，无托盘时关闭即退出
 - 单实例、窗口尺寸/位置/最大化持久化
+- Linux 停靠栏集成：窗口应用 ID 与 `.desktop` 文件名一致，Wayland/X11 下显示正确图标并按应用分组
 - 外链交给系统浏览器；`about:blank` 登录弹窗保留为关联 Tauri 窗口
 - 下载保存到系统下载目录，遇到同名文件自动去重；完成后在窗口顶部提示并可“在文件夹中显示”
 - 兼容旧插件模式：在 DSH web profile 中安装插件时，`dsh web` 可拉起原生客户端
@@ -57,6 +58,11 @@ cd ..
 
 可用 `--bin <path>` 指定客户端，用 `--dsh-home <dir>` 指定 DSH home。安装器会备份被修改的
 profile `package.json`，不会改动 DSH 保留的 `desktop` profile。
+
+Linux 窗口使用与桌面入口一致的应用 ID（`dev.ecl.dsh-lite`），桌面入口带有
+`StartupWMClass=dev.ecl.dsh-lite`，因此停靠栏可以把窗口关联到 DSH Lite 并显示正确图标。
+从旧版本升级时如果 DSH Lite 仍在运行，请先完全退出应用再重新启动，否则新启动会只唤醒旧实例。
+如果 GNOME 仍显示旧图标，注销并重新登录一次即可刷新 Shell 的图标缓存。
 
 首次通过默认命令启动时，npm/pnpm 需要解析并下载 DSH 及依赖树，可能耗时数分钟。启动页会
 显示 npm 的 HTTP 进度；之后会使用本地缓存。若机器上已有 DSH CLI，可在设置中直接指定

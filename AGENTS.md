@@ -121,6 +121,17 @@ tray integration are Linux-focused.
   `icon-theme.cache` when it is older than the icon. `scripts/install.sh`
   installs all three sizes and refreshes the icon/desktop caches; do not
   create integration when no installed icon exists.
+- On Linux the window app ID used for desktop association (Wayland
+  `xdg_toplevel.app_id` and X11 WM_CLASS) comes from GLib's program name in
+  the GTK3 backend; Tauri's `enableGTKAppId` registers the GtkApplication ID
+  but does not change it. Set `glib::set_prgname` to the identifier before
+  GTK init, keep the desktop entry basename and `StartupWMClass` on that same
+  identifier, and keep `APP_ID` in sync with `tauri.conf.json` and the
+  installed icon names. Without this GNOME cannot match the window to
+  `dev.ecl.dsh-lite.desktop` and shows the generic gear icon in the dock.
+  Verify with `WAYLAND_DEBUG=1` that `xdg_toplevel.set_app_id` matches; the
+  single-instance plugin (name suffix `.SingleInstance`) must still intercept
+  a second launch before GtkApplication registration.
 - Node discovery should prefer a supported Node ≥ 24.9 without hard-coding
   machine-specific toolchain paths.
 

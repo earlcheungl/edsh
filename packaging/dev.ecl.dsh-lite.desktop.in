@@ -7,3 +7,4 @@ Icon=@ICON@
 Terminal=false
 Categories=Development;Utility;
 StartupNotify=true
+StartupWMClass=dev.ecl.dsh-lite
