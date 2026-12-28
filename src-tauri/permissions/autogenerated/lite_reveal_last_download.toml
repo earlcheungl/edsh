@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-reveal-last-download"
+description = "Enables the lite_reveal_last_download command without any pre-configured scope."
+commands.allow = ["lite_reveal_last_download"]
+
+[[permission]]
+identifier = "deny-lite-reveal-last-download"
+description = "Denies the lite_reveal_last_download command without any pre-configured scope."
+commands.deny = ["lite_reveal_last_download"]

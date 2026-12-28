@@ -14,10 +14,16 @@
   },
   "permissions": [
     "core:default",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
     "allow-lite-get-settings",
     "allow-lite-save-settings",
     "allow-lite-restart-harness",
     "allow-lite-quit",
-    "allow-lite-notify"
+    "allow-lite-notify",
+    "allow-lite-reveal-last-download",
+    "allow-lite-set-web-notifications",
+    "allow-lite-set-language"
   ]
 }

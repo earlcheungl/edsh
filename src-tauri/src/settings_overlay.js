@@ -2,6 +2,132 @@
   if (window.__dshLiteOverlayInstalled) return;
   window.__dshLiteOverlayInstalled = true;
 
+  const DOWNLOAD_FINISHED_EVENT = "dsh-lite-download-finished";
+
+  const STRINGS = {
+    zh: {
+      panelTitle: "DSH Lite 外壳设置",
+      settingsTooltip: "DSH Lite 外壳设置",
+      source: "当前来源：{source} ｜ 配置文件：{path}",
+      sourceEnvNote: " ｜ 注意：环境变量 DSH_LITE_COMMAND 优先级更高，保存后需取消该变量才不会覆盖",
+      sourceLoading: "正在读取…",
+      sourceError: "无法读取设置：",
+      commandLabel: "启动命令（留空 = 使用默认命令）",
+      proxyLabel: "HTTP 代理（可选，例如 http://127.0.0.1:7890；留空 = 关闭）",
+      notifyLabel: "网页通知",
+      notifyHint: "允许页面通过 window.dshShell.notify() 弹出系统通知。点击通知会回到窗口并回调页面。",
+      languageLabel: "语言",
+      languageSystem: "跟随系统",
+      languageZh: "中文",
+      languageEn: "English",
+      permissionDenied: "系统已拒绝通知权限，请在系统设置中允许 DSH Lite 发送通知后再试。",
+      permissionPrompt: "首次发送通知时系统会询问权限。",
+      commandHint: "命令通过登录 shell 运行；必须输出形如 dsh web: http://127.0.0.1:PORT/?token=... 的就绪行。",
+      defaultCommandHint: "默认命令：\n{default}\n\n命令通过登录 shell 运行；必须输出形如 dsh web: http://127.0.0.1:PORT/?token=... 的就绪行。\n留空保存 = 恢复默认。",
+      testNotify: "发送测试通知",
+      close: "关闭",
+      save: "保存",
+      restart: "保存并重启外壳",
+      quit: "退出 DSH Lite",
+      statusSaving: "保存中…",
+      statusSaved: "已保存；重启外壳后生效（或点“保存并重启外壳”）。",
+      statusSaveFailed: "保存失败：",
+      statusRestarting: "保存并重启中（会停止当前 DSH 进程）…",
+      statusRestartFailed: "重启失败：",
+      statusQuitFailed: "退出失败：",
+      statusNotifyOff: "网页通知已关闭，请先开启「网页通知」。",
+      statusNotifySent: "测试通知已发送；点击通知横幅可回到窗口。",
+      statusNotifyFailed: "通知失败：",
+      statusNotifyEnabling: "正在开启网页通知…",
+      statusNotifyDisabling: "正在关闭网页通知…",
+      statusNotifyOn: "网页通知已开启",
+      statusNotifyOffState: "网页通知已关闭",
+      statusNotifyToggleFailed: "切换网页通知失败：",
+      statusLanguageChanging: "正在切换语言…",
+      statusLanguageChanged: "语言已切换",
+      statusLanguageFailed: "切换语言失败：",
+      downloadComplete: "下载完成",
+      downloadCompleteName: "下载完成：{name}",
+      downloadFailed: "下载失败",
+      revealInFolder: "在文件夹中显示",
+      cannotOpenFolder: "无法打开文件夹：",
+      splashStarting: "正在启动 DeepSeek Harness…\n首次运行可能需要通过 npm 下载 DSH（可能需要几分钟）。",
+    },
+    en: {
+      panelTitle: "DSH Lite shell settings",
+      settingsTooltip: "DSH Lite shell settings",
+      source: "Source: {source} | Config file: {path}",
+      sourceEnvNote: " | Note: DSH_LITE_COMMAND takes precedence; unset it for saved values to apply",
+      sourceLoading: "Loading…",
+      sourceError: "Cannot load settings: ",
+      commandLabel: "Launch command (empty = default)",
+      proxyLabel: "HTTP proxy (optional, e.g. http://127.0.0.1:7890; empty = off)",
+      notifyLabel: "Web notifications",
+      notifyHint: "Allow pages to send system notifications through window.dshShell.notify(). Clicking a notification returns to this window and calls back into the page.",
+      languageLabel: "Language",
+      languageSystem: "Follow system",
+      languageZh: "中文",
+      languageEn: "English",
+      permissionDenied: "System notification permission is denied. Allow DSH Lite to send notifications in system settings and try again.",
+      permissionPrompt: "The system asks for permission the first time a notification is sent.",
+      commandHint: "The command runs through a login shell and must print a ready line like dsh web: http://127.0.0.1:PORT/?token=...",
+      defaultCommandHint: "Default command:\n{default}\n\nThe command runs through a login shell and must print a ready line like dsh web: http://127.0.0.1:PORT/?token=...\nSaving an empty command restores the default.",
+      testNotify: "Send test notification",
+      close: "Close",
+      save: "Save",
+      restart: "Save and restart shell",
+      quit: "Quit DSH Lite",
+      statusSaving: "Saving…",
+      statusSaved: "Saved. Restart the shell to apply (or use “Save and restart shell”).",
+      statusSaveFailed: "Save failed: ",
+      statusRestarting: "Saving and restarting (stops the current DSH process)…",
+      statusRestartFailed: "Restart failed: ",
+      statusQuitFailed: "Quit failed: ",
+      statusNotifyOff: "Web notifications are off. Enable “Web notifications” first.",
+      statusNotifySent: "Test notification sent. Click the banner to return to the window.",
+      statusNotifyFailed: "Notification failed: ",
+      statusNotifyEnabling: "Enabling web notifications…",
+      statusNotifyDisabling: "Disabling web notifications…",
+      statusNotifyOn: "Web notifications enabled",
+      statusNotifyOffState: "Web notifications disabled",
+      statusNotifyToggleFailed: "Failed to change web notifications: ",
+      statusLanguageChanging: "Changing language…",
+      statusLanguageChanged: "Language changed",
+      statusLanguageFailed: "Failed to change language: ",
+      downloadComplete: "Download complete",
+      downloadCompleteName: "Download complete: {name}",
+      downloadFailed: "Download failed",
+      revealInFolder: "Show in folder",
+      cannotOpenFolder: "Cannot open folder: ",
+      splashStarting: "Starting the harness…\nFirst run may resolve/download DSH via npm (this can take several minutes).",
+    },
+  };
+
+  function initialLanguage() {
+    const language = String((navigator && navigator.language) || "").toLowerCase();
+    return language.indexOf("zh") === 0 ? "zh" : "en";
+  }
+
+  let currentLanguage = initialLanguage();
+  let refreshChrome = function () {};
+
+  function t(key, values) {
+    const table = STRINGS[currentLanguage] || STRINGS.en;
+    const fallback = STRINGS.en;
+    const template = table[key] !== undefined ? table[key] : fallback[key] !== undefined ? fallback[key] : key;
+    if (!values) return template;
+    return template.replace(/\{(\w+)\}/g, function (match, name) {
+      return Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match;
+    });
+  }
+
+  function applyEffectiveLanguage(language) {
+    const next = language === "zh" ? "zh" : "en";
+    if (next === currentLanguage) return false;
+    currentLanguage = next;
+    return true;
+  }
+
   function invoke(command, args) {
     const api = window.__TAURI__ && window.__TAURI__.core;
     if (api && typeof api.invoke === "function") return api.invoke(command, args);
@@ -10,13 +136,45 @@
     return Promise.reject(new Error("Tauri IPC is unavailable"));
   }
 
+  const notificationClickHandlers = new Set();
+
   try {
     window.dshShell = Object.assign(window.dshShell || {}, {
-      notify: function (title, body) {
-        return invoke("lite_notify", {
+      notify: function (title, body, options) {
+        const args = {
           title: title == null ? "DeepSeek Harness" : String(title),
           body: body == null ? "" : String(body),
-        });
+        };
+        if (options && options.sessionId != null && String(options.sessionId) !== "") {
+          args.sessionId = String(options.sessionId);
+        }
+        return invoke("lite_notify", args);
+      },
+      onNotificationClick: function (handler) {
+        if (typeof handler !== "function") return function () {};
+        notificationClickHandlers.add(handler);
+        return function () {
+          notificationClickHandlers.delete(handler);
+        };
+      },
+      __dshNotifyClick: function (payload) {
+        const detail = {
+          sessionId: payload && payload.sessionId != null ? String(payload.sessionId) : null,
+          title: payload && payload.title != null ? String(payload.title) : "",
+          body: payload && payload.body != null ? String(payload.body) : "",
+        };
+        try {
+          window.dispatchEvent(new CustomEvent("dshshell:notification-click", { detail: detail }));
+        } catch (_error) {
+          // best-effort DOM event for pages that prefer it
+        }
+        for (const handler of Array.from(notificationClickHandlers)) {
+          try {
+            handler(detail);
+          } catch (error) {
+            console.error("dsh shell notification click handler failed", error);
+          }
+        }
       },
     });
   } catch (_error) {
@@ -28,6 +186,113 @@
     if (style) node.style.cssText = style;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function showDownloadToast(root, payload) {
+    if (!payload || typeof payload !== "object") return;
+    const existing = root.querySelector(".dsh-lite-download-toast");
+    if (existing) existing.remove();
+
+    const success = Boolean(payload.success);
+    const name = success && payload.name != null ? String(payload.name) : "";
+    const path = success && payload.path != null ? String(payload.path) : "";
+
+    const toast = el(
+      "div",
+      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483646;max-width:min(720px,92vw);box-sizing:border-box;padding:10px 12px;border:1px solid #3a3a42;border-radius:10px;background:#1b1b1f;color:#e8e8ea;box-shadow:0 6px 24px rgba(0,0,0,.45);font:13px system-ui,sans-serif;display:flex;gap:10px;align-items:center;",
+    );
+    toast.className = "dsh-lite-download-toast";
+
+    const text = el("div", "min-width:0;flex:1;overflow-wrap:anywhere;");
+    if (success) {
+      text.appendChild(
+        el("div", "font-weight:600;", name ? t("downloadCompleteName", { name: name }) : t("downloadComplete")),
+      );
+      if (path) {
+        text.appendChild(el("div", "margin-top:2px;color:#a9a9b3;font-size:12px;", path));
+      }
+    } else {
+      text.appendChild(el("div", "font-weight:600;", t("downloadFailed")));
+      if (name) {
+        text.appendChild(el("div", "margin-top:2px;color:#a9a9b3;font-size:12px;", name));
+      }
+    }
+
+    const actions = el("div", "display:flex;gap:6px;flex-shrink:0;");
+    if (success) {
+      const reveal = el(
+        "button",
+        "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 10px;background:#26262c;color:#eee;",
+        t("revealInFolder"),
+      );
+      reveal.addEventListener("click", () => {
+        invoke("lite_reveal_last_download")
+          .then(() => {
+            toast.remove();
+          })
+          .catch((error) => {
+            text.appendChild(
+              el("div", "margin-top:4px;color:#e08a8a;font-size:12px;", t("cannotOpenFolder") + error),
+            );
+          });
+      });
+      actions.appendChild(reveal);
+    }
+    const close = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 10px;background:#26262c;color:#eee;",
+      t("close"),
+    );
+    close.addEventListener("click", () => toast.remove());
+    actions.appendChild(close);
+
+    toast.appendChild(text);
+    toast.appendChild(actions);
+    root.appendChild(toast);
+    setTimeout(() => {
+      if (toast.isConnected) toast.remove();
+    }, success ? 12000 : 20000);
+  }
+
+  function listenForDownloads(root, attempt) {
+    const api = window.__TAURI__ && window.__TAURI__.event;
+    if (api && typeof api.listen === "function") {
+      try {
+        const pending = api.listen(DOWNLOAD_FINISHED_EVENT, (event) => {
+          showDownloadToast(root, event && event.payload);
+        });
+        if (pending && typeof pending.catch === "function") {
+          pending.catch((error) => console.error("dsh shell download listener failed", error));
+        }
+      } catch (error) {
+        console.error("dsh shell download listener failed", error);
+      }
+      return;
+    }
+    // The Tauri event API may not be exposed yet when an early
+    // initialization script runs; retry briefly instead of giving up.
+    if ((attempt || 0) < 20) {
+      setTimeout(() => listenForDownloads(root, (attempt || 0) + 1), 250);
+    }
+  }
+
+  function notificationPermissionHint(info) {
+    if (info.notification_permission === "denied") return t("permissionDenied");
+    if (
+      info.notification_permission === "prompt" ||
+      info.notification_permission === "prompt-with-rationale"
+    ) {
+      return t("permissionPrompt");
+    }
+    return "";
+  }
+
+  function localizeSplash() {
+    const status = document.getElementById("status");
+    if (!status) return;
+    if (status.textContent.indexOf("Starting the harness") !== -1) {
+      status.textContent = t("splashStarting");
+    }
   }
 
   function openPanel(host, root) {
@@ -44,33 +309,74 @@
     panel.className = "dsh-lite-panel";
     overlay.appendChild(panel);
 
-    const title = el("h2", "margin:0 0 10px;font-size:17px;", "DSH Lite 外壳设置");
-    const source = el("div", "margin:0 0 8px;font-size:12px;color:#a9a9b3;", "正在读取…");
-    const label = el("label", "display:block;margin:8px 0 4px;font-size:13px;color:#c9c9d1;", "启动命令（留空 = 使用默认命令）");
+    const title = el("h2", "margin:0 0 10px;font-size:17px;");
+    const source = el("div", "margin:0 0 8px;font-size:12px;color:#a9a9b3;");
+    const label = el("label", "display:block;margin:8px 0 4px;font-size:13px;color:#c9c9d1;");
     const textarea = el(
       "textarea",
       "width:100%;box-sizing:border-box;min-height:120px;padding:10px;border:1px solid #3a3a42;border-radius:8px;background:#111114;color:#eee;font:12px ui-monospace,monospace;resize:vertical;",
     );
     textarea.spellcheck = false;
-    const proxyLabel = el("label", "display:block;margin:10px 0 4px;font-size:13px;color:#c9c9d1;", "HTTP 代理（可选，例如 http://127.0.0.1:7890；留空 = 关闭）");
+    const proxyLabel = el("label", "display:block;margin:10px 0 4px;font-size:13px;color:#c9c9d1;");
     const proxyInput = el(
       "input",
       "width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #3a3a42;border-radius:8px;background:#111114;color:#eee;font:13px ui-monospace,monospace;",
     );
     proxyInput.type = "text";
     proxyInput.placeholder = "http://127.0.0.1:7890";
-    const hint = el(
-      "div",
-      "margin:6px 0 10px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;",
-      "命令通过登录 shell 运行；必须输出形如 dsh web: http://127.0.0.1:PORT/?token=... 的就绪行。",
+
+    const languageRow = el(
+      "label",
+      "display:flex;gap:8px;align-items:center;margin:10px 0 4px;font-size:13px;color:#c9c9d1;",
     );
+    const languageLabel = el("span", "", "");
+    const languageSelect = el(
+      "select",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 8px;background:#111114;color:#eee;font:13px system-ui,sans-serif;",
+    );
+    for (const value of ["system", "zh", "en"]) {
+      const option = document.createElement("option");
+      option.value = value;
+      languageSelect.appendChild(option);
+    }
+    languageRow.appendChild(languageLabel);
+    languageRow.appendChild(languageSelect);
+
+    const notifyRow = el(
+      "label",
+      "display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-size:13px;color:#c9c9d1;cursor:pointer;",
+    );
+    const notifyInput = el("input", "margin:2px 0 0;accent-color:#4d5bd8;");
+    notifyInput.type = "checkbox";
+    const notifyText = el("span", "", "");
+    notifyRow.appendChild(notifyInput);
+    notifyRow.appendChild(notifyText);
+    const notifyHint = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
+    const permissionHint = el("div", "margin:0 0 10px;font-size:12px;color:#e0b060;white-space:pre-wrap;");
+
+    const hint = el("div", "margin:6px 0 10px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
     const buttons = el("div", "display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;");
-    const testNotifyBtn = el("button", "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;", "发送测试通知");
-    const closeBtn = el("button", "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;", "关闭");
-    const saveBtn = el("button", "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;", "保存");
-    const restartBtn = el("button", "cursor:pointer;border:1px solid #4d5bd8;border-radius:8px;padding:8px 14px;background:#3a46b8;color:#fff;", "保存并重启外壳");
-    const quitBtn = el("button", "cursor:pointer;border:1px solid #7a3a3a;border-radius:8px;padding:8px 14px;background:#5a2a2a;color:#fff;", "退出 DSH Lite");
-    const status = el("div", "margin-top:8px;min-height:16px;font-size:12px;color:#a9a9b3;", "");
+    const testNotifyBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+    );
+    const closeBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+    );
+    const saveBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+    );
+    const restartBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #4d5bd8;border-radius:8px;padding:8px 14px;background:#3a46b8;color:#fff;",
+    );
+    const quitBtn = el(
+      "button",
+      "cursor:pointer;border:1px solid #7a3a3a;border-radius:8px;padding:8px 14px;background:#5a2a2a;color:#fff;",
+    );
+    const status = el("div", "margin-top:8px;min-height:16px;font-size:12px;color:#a9a9b3;");
 
     buttons.appendChild(testNotifyBtn);
     buttons.appendChild(closeBtn);
@@ -83,10 +389,61 @@
     panel.appendChild(textarea);
     panel.appendChild(proxyLabel);
     panel.appendChild(proxyInput);
+    panel.appendChild(languageRow);
+    panel.appendChild(notifyRow);
+    panel.appendChild(notifyHint);
+    panel.appendChild(permissionHint);
     panel.appendChild(hint);
     panel.appendChild(buttons);
     panel.appendChild(status);
     root.appendChild(overlay);
+
+    let lastInfo = null;
+
+    function applyTexts(info) {
+      title.textContent = t("panelTitle");
+      label.textContent = t("commandLabel");
+      proxyLabel.textContent = t("proxyLabel");
+      languageLabel.textContent = t("languageLabel");
+      notifyText.textContent = t("notifyLabel");
+      notifyHint.textContent = t("notifyHint");
+      testNotifyBtn.textContent = t("testNotify");
+      closeBtn.textContent = t("close");
+      saveBtn.textContent = t("save");
+      restartBtn.textContent = t("restart");
+      quitBtn.textContent = t("quit");
+
+      const optionLabels = {
+        system: t("languageSystem"),
+        zh: t("languageZh"),
+        en: t("languageEn"),
+      };
+      for (const option of languageSelect.options) {
+        option.textContent = optionLabels[option.value] || option.value;
+      }
+
+      if (info) {
+        source.textContent =
+          t("source", { source: info.source, path: info.config_path }) +
+          (info.env_override ? t("sourceEnvNote") : "");
+        hint.textContent = t("defaultCommandHint", { default: info.default_command });
+        permissionHint.textContent = notificationPermissionHint(info);
+      } else if (lastInfo) {
+        source.textContent =
+          t("source", { source: lastInfo.source, path: lastInfo.config_path }) +
+          (lastInfo.env_override ? t("sourceEnvNote") : "");
+        hint.textContent = t("defaultCommandHint", { default: lastInfo.default_command });
+        permissionHint.textContent = notificationPermissionHint(lastInfo);
+      } else {
+        source.textContent = t("sourceLoading");
+        hint.textContent = t("commandHint");
+        permissionHint.textContent = "";
+      }
+    }
+
+    function currentWebNotifications() {
+      return notifyInput.checked;
+    }
 
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) overlay.remove();
@@ -96,51 +453,104 @@
       if (event.key === "Escape") overlay.remove();
     });
 
+    applyTexts(null);
+    languageSelect.value = "system";
+
     invoke("lite_get_settings")
       .then((info) => {
+        lastInfo = info;
         textarea.value = info.command || "";
         proxyInput.value = info.proxy || "";
-        source.textContent =
-          "当前来源：" + info.source + " ｜ 配置文件：" + info.config_path +
-          (info.env_override ? " ｜ 注意：环境变量 DSH_LITE_COMMAND 优先级更高，保存后需取消该变量才不会覆盖" : "");
-        hint.textContent =
-          "默认命令：\n" + info.default_command +
-          "\n\n命令通过登录 shell 运行；必须输出形如 dsh web: http://127.0.0.1:PORT/?token=... 的就绪行。" +
-          "\n留空保存 = 恢复默认。";
+        notifyInput.checked = info.web_notifications !== false;
+        languageSelect.value =
+          info.language === "zh" || info.language === "en" ? info.language : "system";
+        applyEffectiveLanguage(info.effective_language);
+        refreshChrome();
+        applyTexts(info);
       })
       .catch((error) => {
-        source.textContent = "无法读取设置：" + error;
+        source.textContent = t("sourceError") + error;
       });
 
+    languageSelect.addEventListener("change", () => {
+      const language = languageSelect.value;
+      status.textContent = t("statusLanguageChanging");
+      invoke("lite_set_language", { language: language })
+        .then(() => invoke("lite_get_settings"))
+        .then((info) => {
+          lastInfo = info;
+          applyEffectiveLanguage(info.effective_language);
+          refreshChrome();
+          languageSelect.value =
+            info.language === "zh" || info.language === "en" ? info.language : "system";
+          applyTexts(info);
+          status.textContent = t("statusLanguageChanged");
+        })
+        .catch((error) => {
+          status.textContent = t("statusLanguageFailed") + error;
+        });
+    });
+
+    notifyInput.addEventListener("change", () => {
+      const enabled = currentWebNotifications();
+      status.textContent = enabled ? t("statusNotifyEnabling") : t("statusNotifyDisabling");
+      invoke("lite_set_web_notifications", { enabled: enabled })
+        .then(() => {
+          status.textContent = enabled ? t("statusNotifyOn") : t("statusNotifyOffState");
+        })
+        .catch((error) => {
+          notifyInput.checked = !enabled;
+          status.textContent = t("statusNotifyToggleFailed") + error;
+        });
+    });
+
     testNotifyBtn.addEventListener("click", () => {
+      if (!currentWebNotifications()) {
+        status.textContent = t("statusNotifyOff");
+        return;
+      }
       invoke("lite_notify", { title: "DSH Lite", body: "Test notification from DSH Lite" })
-        .then(() => { status.textContent = "测试通知已发送"; })
-        .catch((error) => { status.textContent = "通知失败：" + error; });
+        .then(() => {
+          status.textContent = t("statusNotifySent");
+        })
+        .catch((error) => {
+          status.textContent = t("statusNotifyFailed") + error;
+        });
     });
 
     saveBtn.addEventListener("click", () => {
-      status.textContent = "保存中…";
-      invoke("lite_save_settings", { command: textarea.value, proxy: proxyInput.value })
+      status.textContent = t("statusSaving");
+      invoke("lite_save_settings", {
+        command: textarea.value,
+        proxy: proxyInput.value,
+        webNotifications: currentWebNotifications(),
+        language: languageSelect.value,
+      })
         .then(() => {
-          status.textContent = "已保存；重启外壳后生效（或点“保存并重启外壳”）。";
+          status.textContent = t("statusSaved");
         })
         .catch((error) => {
-          status.textContent = "保存失败：" + error;
+          status.textContent = t("statusSaveFailed") + error;
         });
     });
 
     restartBtn.addEventListener("click", () => {
-      status.textContent = "保存并重启中（会停止当前 DSH 进程）…";
-      invoke("lite_save_settings", { command: textarea.value, proxy: proxyInput.value })
+      status.textContent = t("statusRestarting");
+      invoke("lite_save_settings", {
+        command: textarea.value,
+        proxy: proxyInput.value,
+        webNotifications: currentWebNotifications(),
+        language: languageSelect.value,
+      })
         .then(() => invoke("lite_restart_harness"))
         .catch((error) => {
-          status.textContent = "重启失败：" + error;
+          status.textContent = t("statusRestartFailed") + error;
         });
     });
 
     quitBtn.addEventListener("click", () => {
       invoke("lite_quit").catch((error) => {
-        status.textContent = "退出失败：" + error;
+        status.textContent = t("statusQuitFailed") + error;
       });
     });
 
@@ -161,11 +571,24 @@
     );
     button.innerHTML =
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
-    button.title = "DSH Lite shell settings";
-    button.setAttribute("aria-label", "DSH Lite shell settings");
+    refreshChrome = function () {
+      const tooltip = t("settingsTooltip");
+      button.title = tooltip;
+      button.setAttribute("aria-label", tooltip);
+    };
+    refreshChrome();
     button.addEventListener("click", () => openPanel(host, root));
     root.appendChild(button);
     rootEl.appendChild(host);
+    listenForDownloads(root);
+    invoke("lite_get_settings")
+      .then((info) => {
+        if (applyEffectiveLanguage(info.effective_language)) {
+          refreshChrome();
+        }
+        localizeSplash();
+      })
+      .catch(() => {});
   }
 
   if (document.readyState === "loading") {

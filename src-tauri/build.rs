@@ -9,6 +9,9 @@ fn main() {
                 "lite_restart_harness",
                 "lite_quit",
                 "lite_notify",
+                "lite_reveal_last_download",
+                "lite_set_web_notifications",
+                "lite_set_language",
             ]),
         ),
     )

@@ -1,4 +1,6 @@
 {
   "command": "npx -y @deepseek-ai/dsh@next web --port 0 --no-open",
-  "proxy": ""
+  "proxy": "",
+  "webNotifications": true,
+  "language": "system"
 }

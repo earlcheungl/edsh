@@ -11,8 +11,10 @@ use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_notification::NotificationExt;
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_notification::{ActionPerformed, NotificationExt, PermissionState};
 use url::Url;
 
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -22,6 +24,9 @@ static SHELL_FIRST_MODE: AtomicBool = AtomicBool::new(false);
 static RUN_GENERATION: AtomicUsize = AtomicUsize::new(0);
 
 const SETTINGS_SCRIPT: &str = include_str!("settings_overlay.js");
+const WEB_NOTIFICATIONS_KEY: &str = "webNotifications";
+const LANGUAGE_KEY: &str = "language";
+const DOWNLOAD_FINISHED_EVENT: &str = "dsh-lite-download-finished";
 
 const DEFAULT_COMMAND: &str = r#"if [ -n "${DSH_LITE_NODE_BIN:-}" ] && [ -d "$DSH_LITE_NODE_BIN" ]; then export PATH="$DSH_LITE_NODE_BIN:$PATH"; fi
 export npm_config_loglevel=http
@@ -36,10 +41,28 @@ struct ChildState {
     child: Mutex<Option<Child>>,
 }
 
+/// The last download that completed successfully, used by the page's
+/// "show in folder" action. The page cannot pass a path of its own.
+#[derive(Default)]
+struct DownloadState {
+    last: Mutex<Option<PathBuf>>,
+}
+
+/// Tray labels that change with the interface language.
+#[derive(Default)]
+struct TrayState {
+    show_hide: Mutex<Option<MenuItem<tauri::Wry>>>,
+    quit: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
 #[derive(serde::Serialize)]
 struct SettingsInfo {
     command: String,
     proxy: String,
+    web_notifications: bool,
+    notification_permission: String,
+    language: String,
+    effective_language: String,
     source: String,
     config_path: String,
     default_command: String,
@@ -78,26 +101,174 @@ fn toggle_window(app: &AppHandle) {
     }
 }
 
+/// A tray click on a window that is visible but behind another app brings it
+/// forward instead of hiding it. Hiding is only for an already focused window.
+fn focus_window_or_hide(app: &AppHandle) {
+    if let Some(window) = primary_window(app) {
+        let visible = window.is_visible().unwrap_or(false);
+        let minimized = window.is_minimized().unwrap_or(false);
+        if visible && !minimized && window.is_focused().unwrap_or(false) {
+            hide_window(app);
+        } else {
+            show_window(app);
+        }
+    }
+}
+
 fn keep_tray_alive(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_visible(true);
     }
 }
 
-fn show_notification(app: &AppHandle, title: &str, body: &str) {
+fn show_notification(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    session_id: Option<&str>,
+) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         if window.is_focused().unwrap_or(false) {
-            return;
+            return Ok(());
         }
     }
-    if let Err(error) = app
+    show_notification_now(app, title, body, session_id)
+}
+
+fn show_notification_now(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    session_id: Option<&str>,
+) -> Result<(), String> {
+    let mut builder = app
         .notification()
         .builder()
         .title(title)
         .body(body)
-        .show()
-    {
+        .sound("default");
+    if let Some(session_id) = session_id.filter(|value| !value.trim().is_empty()) {
+        builder = builder.extra("sessionId", session_id);
+    }
+    builder.show().map_err(|error| {
         eprintln!("dsh-lite: notification failed: {error}");
+        error.to_string()
+    })
+}
+
+fn web_notifications_enabled() -> bool {
+    file_config()
+        .and_then(|config| config.get(WEB_NOTIFICATIONS_KEY).and_then(|value| value.as_bool()))
+        .unwrap_or(true)
+}
+
+fn language_setting() -> String {
+    file_config()
+        .and_then(|config| {
+            config
+                .get(LANGUAGE_KEY)
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .filter(|value| matches!(value.as_str(), "zh" | "en"))
+        .unwrap_or_else(|| "system".to_string())
+}
+
+fn system_language() -> String {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let Ok(value) = std::env::var(key) else {
+            continue;
+        };
+        let value = value.to_ascii_lowercase();
+        if value.starts_with("zh") {
+            return "zh".to_string();
+        }
+        if !value.is_empty()
+            && value != "c"
+            && !value.starts_with("c.")
+            && !value.starts_with("posix")
+        {
+            return "en".to_string();
+        }
+    }
+    "en".to_string()
+}
+
+fn effective_language() -> String {
+    match language_setting().as_str() {
+        "zh" => "zh".to_string(),
+        "en" => "en".to_string(),
+        _ => system_language(),
+    }
+}
+
+fn notification_permission(app: &AppHandle) -> String {
+    app.notification()
+        .permission_state()
+        .map(|state| state.to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+fn notification_session_id(message: &serde_json::Value) -> Option<String> {
+    message
+        .get("sessionId")
+        .or_else(|| message.get("session_id"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
+fn notification_click_payload(performed: &ActionPerformed) -> serde_json::Value {
+    let mut session_id = None;
+    let mut title = String::new();
+    let mut body = String::new();
+    if let Some(notification) = performed.notification() {
+        session_id = notification
+            .extra()
+            .get("sessionId")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        title = notification.title().unwrap_or_default().to_string();
+        body = notification.body().unwrap_or_default().to_string();
+    }
+    serde_json::json!({
+        "sessionId": session_id,
+        "title": title,
+        "body": body,
+    })
+}
+
+/// Register the single click handler shared by web and plugin notifications.
+/// A click restores the main window and hands the session id back to the page
+/// through `window.dshShell.onNotificationClick`.
+fn setup_notification_actions(app: &AppHandle) {
+    let handle = app.clone();
+    let result = app.notification().on_action(move |performed| {
+        if performed.action_id() != "tap" {
+            return;
+        }
+        let payload = notification_click_payload(performed);
+        println!(
+            "dsh-lite: notification clicked (session={})",
+            payload
+                .get("sessionId")
+                .and_then(|value| value.as_str())
+                .unwrap_or("-")
+        );
+        let main_handle = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            show_window(&main_handle);
+            if let Some(window) = main_handle.get_webview_window("main") {
+                let serialized =
+                    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                let script = format!(
+                    "window.dshShell && typeof window.dshShell.__dshNotifyClick === 'function' && window.dshShell.__dshNotifyClick({serialized});"
+                );
+                let _ = window.eval(script);
+            }
+        });
+    });
+    if let Err(error) = result {
+        eprintln!("dsh-lite: cannot register notification click handler: {error}");
     }
 }
 
@@ -235,8 +406,29 @@ fn configured_command() -> Option<String> {
     env_command().or_else(file_command)
 }
 
+fn write_config_document(
+    document: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(document))
+        .map_err(|error| error.to_string())?;
+    text.push('\n');
+    std::fs::write(&path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn existing_config_document() -> serde_json::Map<String, serde_json::Value> {
+    match file_config() {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    }
+}
+
 #[tauri::command]
-fn lite_get_settings() -> SettingsInfo {
+fn lite_get_settings(app: AppHandle) -> SettingsInfo {
     let env_override = env_command().is_some();
     let source = if env_override {
         "env"
@@ -248,6 +440,10 @@ fn lite_get_settings() -> SettingsInfo {
     SettingsInfo {
         command: configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string()),
         proxy: file_proxy().unwrap_or_default(),
+        web_notifications: web_notifications_enabled(),
+        notification_permission: notification_permission(&app),
+        language: language_setting(),
+        effective_language: effective_language(),
         source: source.to_string(),
         config_path: config_path().display().to_string(),
         default_command: DEFAULT_COMMAND.to_string(),
@@ -256,34 +452,123 @@ fn lite_get_settings() -> SettingsInfo {
 }
 
 #[tauri::command]
-fn lite_save_settings(command: String, proxy: String) -> Result<(), String> {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-    }
+fn lite_save_settings(
+    app: AppHandle,
+    command: String,
+    proxy: String,
+    web_notifications: Option<bool>,
+    language: Option<String>,
+) -> Result<(), String> {
     let command = command.trim();
     let proxy = proxy.trim();
-    let mut document = serde_json::Map::new();
-    if !command.is_empty() {
-        document.insert("command".into(), serde_json::Value::String(command.to_string()));
+    // Start from the current document so keys owned by other features survive
+    // a save from this panel.
+    let mut document = existing_config_document();
+    if command.is_empty() {
+        document.remove("command");
+    } else {
+        document.insert(
+            "command".into(),
+            serde_json::Value::String(command.to_string()),
+        );
     }
-    if !proxy.is_empty() {
+    if proxy.is_empty() {
+        document.remove("proxy");
+    } else {
         document.insert("proxy".into(), serde_json::Value::String(proxy.to_string()));
     }
-    let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(document)).map_err(|error| error.to_string())?;
-    text.push('\n');
-    std::fs::write(&path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    if let Some(enabled) = web_notifications {
+        document.insert(
+            WEB_NOTIFICATIONS_KEY.into(),
+            serde_json::Value::Bool(enabled),
+        );
+    }
+    if let Some(language) = language {
+        set_language_in_document(&mut document, &language);
+    }
+    write_config_document(document)?;
+    refresh_tray_language(&app);
+    Ok(())
+}
+
+fn set_language_in_document(
+    document: &mut serde_json::Map<String, serde_json::Value>,
+    language: &str,
+) {
+    let language = language.trim();
+    if matches!(language, "zh" | "en") {
+        document.insert(
+            LANGUAGE_KEY.into(),
+            serde_json::Value::String(language.to_string()),
+        );
+    } else {
+        document.remove(LANGUAGE_KEY);
+    }
 }
 
 #[tauri::command]
-fn lite_notify(app: AppHandle, title: Option<String>, body: String) -> Result<(), String> {
+fn lite_set_web_notifications(enabled: bool) -> Result<(), String> {
+    let mut document = existing_config_document();
+    document.insert(
+        WEB_NOTIFICATIONS_KEY.into(),
+        serde_json::Value::Bool(enabled),
+    );
+    write_config_document(document)
+}
+
+#[tauri::command]
+fn lite_set_language(app: AppHandle, language: String) -> Result<(), String> {
+    let mut document = existing_config_document();
+    set_language_in_document(&mut document, &language);
+    write_config_document(document)?;
+    refresh_tray_language(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn lite_notify(
+    app: AppHandle,
+    title: Option<String>,
+    body: String,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    if !web_notifications_enabled() {
+        return Ok(());
+    }
+    if matches!(
+        app.notification().permission_state(),
+        Ok(PermissionState::Denied)
+    ) {
+        return Err(
+            "system notifications are denied; re-enable them in system settings".to_string(),
+        );
+    }
     let title = title.unwrap_or_else(|| "DeepSeek Harness".to_string());
-    app.notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-        .map_err(|error| error.to_string())
+    show_notification_now(&app, &title, &body, session_id.as_deref())
+}
+
+#[tauri::command]
+fn lite_reveal_last_download(app: AppHandle) -> Result<(), String> {
+    let last = {
+        let state = app.state::<DownloadState>();
+        let guard = state
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    };
+    let Some(path) = last else {
+        return Err("no completed download yet".to_string());
+    };
+    let folder = if path.is_dir() {
+        path.clone()
+    } else {
+        path.parent().map(Path::to_path_buf).unwrap_or(path)
+    };
+    if !folder.exists() {
+        return Err(format!("folder no longer exists: {}", folder.display()));
+    }
+    open::that(&folder).map_err(|error| format!("cannot open {}: {error}", folder.display()))
 }
 
 #[tauri::command]
@@ -448,6 +733,7 @@ fn build_main_window(
     }
     let allowed_for_nav = allowed_origin.clone();
     let popup_app = app.clone();
+    let download_app = app.clone();
 
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(dsh_url))
         .title("DeepSeek Harness")
@@ -534,6 +820,29 @@ fn build_main_window(
                     url.origin().ascii_serialization(),
                     path
                 );
+                if success {
+                    if let Some(path) = path.as_ref() {
+                        let state = download_app.state::<DownloadState>();
+                        let mut slot = state
+                            .last
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        *slot = Some(path.clone());
+                    }
+                }
+                let payload = serde_json::json!({
+                    "success": success,
+                    "path": path.as_ref().map(|value| value.display().to_string()),
+                    "name": path
+                        .as_ref()
+                        .and_then(|value| value.file_name())
+                        .and_then(|value| value.to_str()),
+                });
+                if let Err(error) =
+                    download_app.emit_to("main", DOWNLOAD_FINISHED_EVENT, payload)
+                {
+                    eprintln!("dsh-lite: cannot report download result: {error}");
+                }
                 true
             }
             _ => true,
@@ -693,7 +1002,12 @@ fn spawn_harness(
                                 .get("body")
                                 .and_then(|value| value.as_str())
                                 .unwrap_or("");
-                            show_notification(&handle, title, body);
+                            let session_id = notification_session_id(&message);
+                            if let Err(error) =
+                                show_notification(&handle, title, body, session_id.as_deref())
+                            {
+                                eprintln!("dsh-lite: notification failed: {error}");
+                            }
                         }
                     }
                     continue;
@@ -752,7 +1066,12 @@ fn spawn_stdin_control_reader(handle: AppHandle) {
                     .and_then(|value| value.as_str())
                     .unwrap_or("DeepSeek Harness");
                 let body = message.get("body").and_then(|value| value.as_str()).unwrap_or("");
-                show_notification(&handle, title, body);
+                let session_id = notification_session_id(&message);
+                if let Err(error) =
+                    show_notification(&handle, title, body, session_id.as_deref())
+                {
+                    eprintln!("dsh-lite: notification failed: {error}");
+                }
             }
         }
         if !QUITTING.load(Ordering::SeqCst) {
@@ -761,10 +1080,51 @@ fn spawn_stdin_control_reader(handle: AppHandle) {
     });
 }
 
+fn tray_labels(language: &str) -> (&'static str, &'static str) {
+    if language == "zh" {
+        ("显示 / 隐藏窗口", "退出")
+    } else {
+        ("Show / Hide Window", "Quit")
+    }
+}
+
+fn refresh_tray_language(app: &AppHandle) {
+    let (show_hide_label, quit_label) = tray_labels(&effective_language());
+    let state = app.state::<TrayState>();
+    let show_hide = state
+        .show_hide
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let quit = state
+        .quit
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if let Some(item) = show_hide {
+        let _ = item.set_text(show_hide_label);
+    }
+    if let Some(item) = quit {
+        let _ = item.set_text(quit_label);
+    }
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide Window", true, None::<&str>)?;
+    let (show_hide_label, quit_label) = tray_labels(&effective_language());
+    let show_hide = MenuItem::with_id(app, "show-hide", show_hide_label, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
+    {
+        let state = app.state::<TrayState>();
+        *state
+            .show_hide
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(show_hide.clone());
+        *state
+            .quit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(quit.clone());
+    }
     let menu = MenuBuilder::new(app)
         .item(&show_hide)
         .item(&separator)
@@ -797,7 +1157,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                toggle_window(tray.app_handle());
+                focus_window_or_hide(tray.app_handle());
             }
         })
         .build(app)?;
@@ -881,6 +1241,8 @@ fn main() {
 
     let builder = tauri::Builder::default()
         .manage(ChildState::default())
+        .manage(DownloadState::default())
+        .manage(TrayState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_window(app);
         }))
@@ -901,6 +1263,9 @@ fn main() {
             lite_restart_harness,
             lite_quit,
             lite_notify,
+            lite_reveal_last_download,
+            lite_set_web_notifications,
+            lite_set_language,
         ])
         .on_page_load(|_webview, payload| {
             let url = payload.url();
@@ -916,6 +1281,7 @@ fn main() {
 
             let download_dir = default_download_dir(app.handle());
             let _ = std::fs::create_dir_all(&download_dir);
+            setup_notification_actions(app.handle());
 
             let no_tray = std::env::var("DSH_LITE_NO_TRAY")
                 .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))

@@ -132,6 +132,7 @@ export function apply(ctx) {
           body: title !== `session ${id}`
             ? `"${title}" — work complete.`
             : `Session ${id} finished its work.`,
+          sessionId: id,
         });
       }
     }));
@@ -140,6 +141,7 @@ export function apply(ctx) {
         event: "notify",
         title: "Agent error",
         body: errorText(error, agent?.id),
+        sessionId: agent?.id,
       });
     }));
     disposeListeners.push(ctx.on("session/event", (session, event) => {
@@ -150,6 +152,7 @@ export function apply(ctx) {
           event: "notify",
           title: "Question",
           body: questionText(event.data.arguments),
+          sessionId: session?.id,
         });
       }
     }));

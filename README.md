@@ -22,12 +22,13 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 - 启动日志实时刷新（最近 8 行，token 自动脱敏）
 - 自动完成 DSH 的 token 验证，不显示要求粘贴连接地址的页面
 - 始终可见的图标式设置按钮：固定在窗口右下角，只显示齿轮图标，支持键盘焦点和 tooltip
-- 设置面板：编辑启动命令、HTTP 代理、保存、保存并重启、退出外壳、发送测试通知
-- 页面通知桥：`window.dshShell.notify(title, body)`
-- 原生托盘（Show / Hide、Quit）；默认关闭到托盘，无托盘时关闭即退出
+- 设置面板：编辑启动命令、HTTP 代理、语言与网页通知开关，保存、保存并重启、退出外壳、发送测试通知
+- 页面通知桥：`window.dshShell.notify(title, body, { sessionId })`；点击通知会唤回窗口并回调页面
+- 界面中英双语：默认跟随系统，可在设置中即时切换；托盘菜单同步更新
+- 原生托盘（显示/隐藏、退出）；默认关闭到托盘，无托盘时关闭即退出
 - 单实例、窗口尺寸/位置/最大化持久化
 - 外链交给系统浏览器；`about:blank` 登录弹窗保留为关联 Tauri 窗口
-- 下载保存到系统下载目录，遇到同名文件自动去重
+- 下载保存到系统下载目录，遇到同名文件自动去重；完成后在窗口顶部提示并可“在文件夹中显示”
 - 兼容旧插件模式：在 DSH web profile 中安装插件时，`dsh web` 可拉起原生客户端
 
 ## 快速开始
@@ -68,9 +69,33 @@ profile `package.json`，不会改动 DSH 保留的 `desktop` profile。
 
 - **启动命令**：留空恢复默认；通过登录 shell 执行
 - **HTTP 代理**：可选，例如 `http://127.0.0.1:7890`
+- **语言**：跟随系统 / 中文 / English，切换后界面与托盘菜单立即生效
+- **网页通知**：控制页面通过 `window.dshShell.notify()` 发出的系统通知；面板同时显示系统权限状态，被拒绝时提示去系统设置开启
 - **保存** / **保存并重启**：重启会在进程内停止旧 DSH、销毁窗口、重建启动页并重新启动 DSH
 - **退出 DSH Lite**：同步停止 DSH 进程组后退出
 - **发送测试通知**
+
+## 页面通知 API
+
+```js
+// 发送系统通知；第三个参数可选，用于把会话信息带回页面
+await window.dshShell.notify("Agent finished", "Session complete", { sessionId: "..." });
+
+// 点击通知后回调；返回取消订阅函数
+const off = window.dshShell.onNotificationClick(({ sessionId, title, body }) => {
+  // 切换到对应会话
+});
+
+// 也可以监听 DOM 事件
+window.addEventListener("dshshell:notification-click", (event) => {
+  console.log(event.detail);
+});
+```
+
+点击通知时，外壳会恢复主窗口，再把通知里携带的 `sessionId` 交给页面；具体切换到哪个会话由页面决定。
+通知点击依赖桌面通知服务支持标准 freedesktop 动作；部分桌面环境可能不回报点击。
+标准 `new Notification()` 由 Tauri 通知插件直接处理，不受“网页通知”开关控制；需要统一开关时请使用
+`window.dshShell.notify()`。
 
 启动命令优先级（高到低）：
 
@@ -99,16 +124,20 @@ nvm、fnm、mise、asdf、Volta、常见 bin 目录及 `PATH`），并把找到�
 ```json
 {
   "command": "npx -y @deepseek-ai/dsh@next web --port 0 --no-open",
-  "proxy": "http://127.0.0.1:7890"
+  "proxy": "http://127.0.0.1:7890",
+  "webNotifications": true,
+  "language": "zh"
 }
 ```
+
+`language` 可省略（跟随系统）或设为 `zh` / `en`；`webNotifications` 省略时默认开启。
 
 代理会以 `http_proxy`、`https_proxy`、`HTTP_PROXY`、`HTTPS_PROXY`、
 `NODE_USE_ENV_PROXY=1` 注入 DSH 进程；`NO_PROXY` / `no_proxy` 排除回环地址。
 
 配置文件与页面共享一个受控的 Tauri IPC 面：仅 `main`、`splash` 窗口以及
-`http://127.0.0.1:*`、`http://localhost:*` 页面可调用 `lite_get_settings`、
-`lite_save_settings`、`lite_restart_harness`、`lite_quit`、`lite_notify`，不暴露任意 shell 接口。
+`http://127.0.0.1:*`、`http://localhost:*` 页面可调用设置、重启、退出、通知与下载提示相关的
+`lite_*` 命令，以及通知插件自身的权限/通知命令，不暴露任意 shell 接口。
 
 ## 启动、退出与兼容模式
 
@@ -154,7 +183,7 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 ## 已知限制
 
 - 未实现剪贴板图片粘贴、应用内自动更新、AppImage/Flatpak/发行版包和代码签名
-- 点击系统通知回焦/跳转会话未实现；`window.dshShell.notify` 只负责发出通知
+- 点击通知会唤回窗口并回调页面，但具体会话跳转需要页面监听 `onNotificationClick` 后自行实现
 - 未实现局域网扫码分享、双应用分屏、应用图标切换，以及 macOS 专属的透明度/置顶/菜单栏功能
 - 外观由系统 GTK/WebKit 主题决定，不内置主题切换
 - 安装脚本只提供 Linux 桌面集成；其他平台的 Tauri 构建需另行打包

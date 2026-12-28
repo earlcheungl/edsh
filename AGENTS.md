@@ -15,10 +15,12 @@ tray integration are Linux-focused.
 
 - `src-tauri/src/main.rs` — client lifecycle, harness process management,
   windows, tray, downloads, navigation policy, notifications, IPC commands.
-- `src-tauri/src/settings_overlay.js` — settings control and panel injected
-  into every client window through an initialization script.
-- `src-tauri/build.rs` / `capabilities/default.json` — declare and allow only
-  the `lite_*` commands from the local splash and loopback DSH origins.
+- `src-tauri/src/settings_overlay.js` — settings control, panel, page
+  notification bridge and download toast injected into every client window
+  through an initialization script.
+- `src-tauri/build.rs` / `capabilities/default.json` — declare the `lite_*`
+  commands and allow only them plus the notification plugin's
+  permission/notify commands for the local splash and loopback DSH origins.
 - `plugin/` — optional DSH profile plugin (`dsh-lite-shell`) used for
   notifications in shell-first mode and the legacy plugin/direct launcher.
 - `dist/index.html` — local splash screen.
@@ -43,13 +45,30 @@ tray integration are Linux-focused.
 - Notifications from the plugin are JSON on stdout with the prefix
   `dsh-lite-notify: `. In plugin/direct mode the client reads the same shape
   from stdin.
+- Notifications may carry a `sessionId`; store it in the notification's
+  `extra` payload, restore the main window on action, and hand it back to the
+  page through `window.dshShell.onNotificationClick` and the
+  `dshshell:notification-click` DOM event. The notification plugin's page
+  init script invokes `plugin:notification|is_permission_granted`, so the
+  capability must keep the three notification allow permissions.
 - The settings overlay belongs on `document.documentElement` inside a Shadow
   DOM so DSH page styles and body replacement cannot remove it. Keep the
   control icon-only at the bottom-right corner.
-- Remote IPC is intentionally narrow: only settings, restart, quit, and
-  notification commands, and only for `main`/`splash` and loopback origins.
-  Never expose arbitrary commands, filesystem access, or unrestricted shell
-  capability to the web page.
+- Remote IPC is intentionally narrow: only settings, restart, quit, download
+  reveal and notification commands (plus the notification plugin's
+  permission/notify commands), and only for `main`/`splash` and loopback
+  origins. `lite_reveal_last_download` opens only the last stored download
+  directory; never accept a path from the page. Never expose arbitrary
+  commands, filesystem access, or unrestricted shell capability to the web
+  page.
+- Settings are merged into the existing config document, so keys owned by
+  other features survive a panel save. The panel owns `webNotifications`
+  (the `window.dshShell.notify` toggle) and `language` (`zh` / `en`, absent =
+  follow the system locale); the tray menu labels must follow the same
+  effective language.
+- On a successful download, store the path and emit
+  `dsh-lite-download-finished` to `main`; the overlay shows the completion
+  toast and its reveal button.
 - Node discovery should prefer a supported Node ≥ 24.9 without hard-coding
   machine-specific toolchain paths.
 
@@ -57,6 +76,7 @@ tray integration are Linux-focused.
 
 ```bash
 node --check src-tauri/src/settings_overlay.js
+node --check plugin/lib/index.js
 cd src-tauri && cargo fmt --check
 cd src-tauri && cargo build --release
 DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
