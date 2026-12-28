@@ -34,6 +34,16 @@ tray integration are Linux-focused.
 - The launcher runs the configured command via `$SHELL -lc`, with stdin
   closed, stdout/stderr captured, a new process group, and a parent-death
   signal. The command must print `dsh web: <url>`.
+- Wrap that shell command with the `\x1eDSH_LITE_START\x1e` marker on both
+  stdout and stderr. Readers drop login-shell profile output before the
+  marker (bind warnings, version-manager banners) and flush the buffered tail
+  only if the marker never arrives, so shell startup failures still surface.
+  Never show the marker in the splash.
+- Keep the terminal quiet by default: routine lifecycle, page, download and
+  notification logs are gated by `DSH_LITE_VERBOSE`; errors still go to
+  stderr and the window. The splash remains the user-visible startup log.
+  On Linux, drop only warning-level `libayatana-appindicator` GLib messages,
+  since that deprecated tray binding warns on every launch.
 - Create the main window with the tokenized URL as its **initial navigation**.
   Navigating from an already-loaded local page makes WebKit attach markers
   that DSH's trust fence rejects, producing the "Connect to this Host" page.

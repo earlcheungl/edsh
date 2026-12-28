@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem};
@@ -27,6 +27,11 @@ const SETTINGS_SCRIPT: &str = include_str!("settings_overlay.js");
 const WEB_NOTIFICATIONS_KEY: &str = "webNotifications";
 const LANGUAGE_KEY: &str = "language";
 const DOWNLOAD_FINISHED_EVENT: &str = "dsh-lite-download-finished";
+/// Printed by the configured command before it runs. Everything the login
+/// shell emitted while reading its profile comes before this marker and is
+/// treated as startup noise.
+const START_MARKER: &str = "\x1eDSH_LITE_START\x1e";
+const START_MARKER_PRINTF: &str = "'\\036DSH_LITE_START\\036\\n'";
 
 const DEFAULT_COMMAND: &str = r#"if [ -n "${DSH_LITE_NODE_BIN:-}" ] && [ -d "$DSH_LITE_NODE_BIN" ]; then export PATH="$DSH_LITE_NODE_BIN:$PATH"; fi
 export npm_config_loglevel=http
@@ -34,6 +39,29 @@ export npm_config_prefer_offline=true
 export npm_config_audit=false
 export npm_config_fund=false
 if command -v pnpm >/dev/null 2>&1; then exec pnpm dlx @deepseek-ai/dsh@next web --port 0 --no-open; else exec npx -y @deepseek-ai/dsh@next web --port 0 --no-open; fi"#;
+
+fn verbose_logging() -> bool {
+    static VERBOSE: OnceLock<bool> = OnceLock::new();
+    *VERBOSE.get_or_init(|| {
+        matches!(
+            std::env::var("DSH_LITE_VERBOSE").ok().as_deref(),
+            Some("1") | Some("true") | Some("yes")
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn silence_known_glib_noise() {
+    // The tray still uses the deprecated libayatana-appindicator binding,
+    // which logs a warning on every launch. It is not actionable for users.
+    glib::log_set_handler(
+        Some("libayatana-appindicator"),
+        glib::LogLevels::LEVEL_WARNING,
+        false,
+        false,
+        |_domain: Option<&str>, _level: glib::LogLevel, _message: &str| {},
+    );
+}
 
 /// The harness process launched in shell-first mode (None in plugin/direct mode).
 #[derive(Default)]
@@ -247,13 +275,15 @@ fn setup_notification_actions(app: &AppHandle) {
             return;
         }
         let payload = notification_click_payload(performed);
-        println!(
-            "dsh-lite: notification clicked (session={})",
-            payload
-                .get("sessionId")
-                .and_then(|value| value.as_str())
-                .unwrap_or("-")
-        );
+        if verbose_logging() {
+            println!(
+                "dsh-lite: notification clicked (session={})",
+                payload
+                    .get("sessionId")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("-")
+            );
+        }
         let main_handle = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             show_window(&main_handle);
@@ -772,7 +802,9 @@ fn build_main_window(
             // go to the system browser.
             if url.scheme() == "about" {
                 let label = format!("popup-{}", POPUP_COUNTER.fetch_add(1, Ordering::SeqCst));
-                println!("dsh-lite: opening auth popup window {label}");
+                if verbose_logging() {
+                    println!("dsh-lite: opening auth popup window {label}");
+                }
                 let builder = WebviewWindowBuilder::new(
                     &popup_app,
                     label,
@@ -789,10 +821,12 @@ fn build_main_window(
                     }
                 }
             } else {
-                println!(
-                    "dsh-lite: opening external link in system browser {}",
-                    url.origin().ascii_serialization()
-                );
+                if verbose_logging() {
+                    println!(
+                        "dsh-lite: opening external link in system browser {}",
+                        url.origin().ascii_serialization()
+                    );
+                }
                 let _ = open::that(url.as_str());
                 NewWindowResponse::<tauri::Wry>::Deny
             }
@@ -810,16 +844,20 @@ fn build_main_window(
                     .or_else(|| fallback.map(std::ffi::OsString::from))
                     .unwrap_or_else(|| std::ffi::OsString::from("download"));
                 let path = unique_download_path(&download_dir, &name);
-                println!("dsh-lite: download requested -> {}", path.display());
+                if verbose_logging() {
+                    println!("dsh-lite: download requested -> {}", path.display());
+                }
                 *destination = path;
                 true
             }
             DownloadEvent::Finished { url, path, success } => {
-                println!(
-                    "dsh-lite: download finished success={success} url={} path={:?}",
-                    url.origin().ascii_serialization(),
-                    path
-                );
+                if verbose_logging() {
+                    println!(
+                        "dsh-lite: download finished success={success} url={} path={:?}",
+                        url.origin().ascii_serialization(),
+                        path
+                    );
+                }
                 if success {
                     if let Some(path) = path.as_ref() {
                         let state = download_app.state::<DownloadState>();
@@ -858,9 +896,15 @@ fn spawn_harness(
     let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let node_bin = find_node24_bin();
+    // The login shell writes profile warnings (bind, version-manager banners,
+    // etc.) before our command runs. Emit a marker before the command so the
+    // readers can drop that startup noise while keeping the harness output.
+    let wrapped_command = format!(
+        "printf {START_MARKER_PRINTF} >&2; printf {START_MARKER_PRINTF}; {command}"
+    );
 
     let mut cmd = Command::new(&shell);
-    cmd.arg("-lc").arg(&command);
+    cmd.arg("-lc").arg(&wrapped_command);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -906,7 +950,9 @@ fn spawn_harness(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child);
     }
-    println!("dsh-lite: shell-first mode, starting harness");
+    if verbose_logging() {
+        println!("dsh-lite: shell-first mode, starting harness");
+    }
 
     let ready = Arc::new(AtomicBool::new(false));
     let last_errors = Arc::new(Mutex::new(VecDeque::<String>::new()));
@@ -918,19 +964,45 @@ fn spawn_harness(
         let status_handle = app.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
+            let mut started = false;
+            let mut pending: VecDeque<String> = VecDeque::new();
+            let record = |line: &str| {
                 let line = redact_tokens(line.trim_end());
                 if line.is_empty() {
-                    continue;
+                    return;
                 }
-                eprintln!("dsh: {line}");
+                if verbose_logging() {
+                    eprintln!("dsh: {line}");
+                }
                 append_status(&status_handle, &status, &line);
                 if let Ok(mut buffer) = last.lock() {
                     if buffer.len() >= 20 {
                         buffer.pop_front();
                     }
                     buffer.push_back(line);
+                }
+            };
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if !started {
+                    if line.trim_end() == START_MARKER {
+                        started = true;
+                    } else {
+                        if pending.len() >= 20 {
+                            pending.pop_front();
+                        }
+                        pending.push_back(line);
+                    }
+                    continue;
+                }
+                record(&line);
+            }
+            if !started {
+                // The shell exited before it could run the configured command.
+                // Surface the buffered profile output so that failure is not
+                // hidden by the startup-noise filter.
+                for line in pending {
+                    record(&line);
                 }
             }
         });
@@ -945,12 +1017,19 @@ fn spawn_harness(
         let download_dir = download_dir.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
+            let mut started = false;
             for line in reader.lines() {
                 if RUN_GENERATION.load(Ordering::SeqCst) != generation {
                     return;
                 }
                 let Ok(line) = line else { break };
                 let trimmed = line.trim_end();
+                if !started {
+                    if trimmed == START_MARKER {
+                        started = true;
+                    }
+                    continue;
+                }
 
                 if let Some(rest) = trimmed.strip_prefix("dsh web: ") {
                     let raw = rest.trim();
@@ -959,7 +1038,9 @@ fn spawn_harness(
                             if let Ok(mut slot) = allowed.lock() {
                                 *slot = Some(url.origin().ascii_serialization());
                             }
-                            println!("dsh-lite: harness ready at {}", redact_tokens(raw));
+                            if verbose_logging() {
+                                println!("dsh-lite: harness ready at {}", redact_tokens(raw));
+                            }
                             let handle2 = handle.clone();
                             let allowed2 = allowed.clone();
                             let dd = download_dir.clone();
@@ -1015,7 +1096,9 @@ fn spawn_harness(
 
                 let cleaned = redact_tokens(trimmed);
                 if !cleaned.is_empty() {
-                    println!("dsh: {cleaned}");
+                    if verbose_logging() {
+                        println!("dsh: {cleaned}");
+                    }
                     append_status(&handle, &status, &cleaned);
                 }
             }
@@ -1233,6 +1316,9 @@ fn schedule_selftest_close(handle: AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    silence_known_glib_noise();
+
     let raw_external_url = std::env::var("DSH_LITE_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -1268,13 +1354,13 @@ fn main() {
             lite_set_language,
         ])
         .on_page_load(|_webview, payload| {
-            let url = payload.url();
-            println!(
-                "dsh-lite: page {:?} {}{}",
-                payload.event(),
-                url.origin().ascii_serialization(),
-                url.path()
-            );
+            if !verbose_logging() {
+                return;
+            }
+            let mut url = payload.url().clone();
+            url.set_query(None);
+            url.set_fragment(None);
+            println!("dsh-lite: page {:?} {url}", payload.event());
         })
         .setup(move |app| {
             let external_url: Option<Url> = raw_external_url.and_then(|raw| raw.parse().ok());

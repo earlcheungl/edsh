@@ -20,6 +20,7 @@ DSH 输出的带 token 地址后直接加载官方 Web UI；关闭外壳时同�
 
 - shell-first 启动：外壳负责启动、监控并回收 DSH；启动失败时在窗口内显示错误和 stderr 尾部
 - 启动日志实时刷新（最近 8 行，token 自动脱敏）
+- 默认终端静默：启动日志只显示在启动页；设置 `DSH_LITE_VERBOSE=1` 可在终端输出完整诊断日志
 - 自动完成 DSH 的 token 验证，不显示要求粘贴连接地址的页面
 - 始终可见的图标式设置按钮：固定在窗口右下角，只显示齿轮图标，支持键盘焦点和 tooltip
 - 设置面板：编辑启动命令、HTTP 代理、语言与网页通知开关，保存、保存并重启、退出外壳、发送测试通知
@@ -178,7 +179,8 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 
 可选环境变量：`DSH_LITE_NO_TRAY=1`、`DSH_LITE_SELFTEST_CLOSE_MS=<ms>`（等待主窗口后关闭）、
 `DSH_LITE_SELFTEST_CLOSE_SPLASH_MS=<ms>`（关闭启动窗口）、`DSH_LITE_TEST_NOTIFY_MS=<ms>`、
-`DSH_LITE_SHELL=<bin>`、`DSH_HOME=<dir>`、`DSH_LITE_COMMAND=<cmd>`。
+`DSH_LITE_SHELL=<bin>`、`DSH_HOME=<dir>`、`DSH_LITE_COMMAND=<cmd>`、
+`DSH_LITE_VERBOSE=1`（把外壳与 harness 的调试日志输出到终端）。
 
 ## 已知限制
 
