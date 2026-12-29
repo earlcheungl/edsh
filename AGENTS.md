@@ -127,6 +127,10 @@ tray integration are Linux-focused.
   before install, and write a temp file in the executable's directory before
   replacing the running binary. The restart helper waits for the old PID,
   drops direct/plugin mode environment variables, and execs the new binary.
+  Update HTTP requests resolve the proxy from config `proxy`, then
+  `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, then the GNOME system proxy on Linux;
+  retry manifest and download failures up to three times, and verify the
+  downloaded byte count before the SHA-256 check.
   Auto-check is throttled to 24 hours with a timestamp under
   `XDG_STATE_HOME/dsh-lite`; never make the manifest/artifact URL page
   configurable through the update commands.

@@ -63,7 +63,7 @@ if (!window.__dshLitePageTheme) {
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Bump for every release. The update manifest compares this build number
 /// when present, so same-version hotfixes can still be delivered.
-const APP_BUILD: u64 = 2;
+const APP_BUILD: u64 = 3;
 /// Keep in sync with the `identifier` in tauri.conf.json, the desktop entry
 /// installed by scripts/install.sh and the embedded hicolor icon names.
 /// GTK3 derives the Wayland `app_id` (and X11 WM_CLASS) from GLib's program
@@ -79,6 +79,7 @@ const MAIN_WINDOW_DECORATION_MARGIN: (f64, f64) = (80.0, 140.0);
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const UPDATE_CHECK_SECONDS: u64 = 24 * 60 * 60;
+const UPDATE_NETWORK_ATTEMPTS: u32 = 3;
 /// Shipped `web` profile bundle list. Extra installed bundles stay as profile
 /// dependencies so the Plugins page can re-enable or update them after recovery.
 const DEFAULT_WEB_PROFILE_BUNDLES: [&str; 2] = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
@@ -861,14 +862,103 @@ fn manifest_from_json(value: &serde_json::Value) -> Result<PendingUpdate, String
     })
 }
 
-fn http_agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .into()
+fn env_proxy_url() -> Option<String> {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
+    .map(|value| normalize_proxy_url(&value))
 }
 
-fn fetch_update_manifest(url: &str) -> Result<serde_json::Value, String> {
+#[cfg(target_os = "linux")]
+fn desktop_http_proxy() -> Option<String> {
+    use gio::prelude::SettingsExt as _;
+
+    let source = gio::SettingsSchemaSource::default()?;
+    source.lookup("org.gnome.system.proxy", true)?;
+    let settings = gio::Settings::new("org.gnome.system.proxy");
+    if settings.string("mode").as_str() != "manual" {
+        return None;
+    }
+    for schema in [
+        "org.gnome.system.proxy.https",
+        "org.gnome.system.proxy.http",
+    ] {
+        if source.lookup(schema, true).is_none() {
+            continue;
+        }
+        let settings = gio::Settings::new(schema);
+        let host = settings.string("host");
+        let port = settings.int("port");
+        if !host.is_empty() && port > 0 && port <= u16::MAX as i32 {
+            return Some(format!("http://{host}:{port}"));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop_http_proxy() -> Option<String> {
+    None
+}
+
+fn normalize_proxy_url(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    }
+}
+
+fn usable_proxy_url(raw: &str) -> Option<String> {
+    let normalized = normalize_proxy_url(raw);
+    ureq::Proxy::new(&normalized)
+        .ok()
+        .map(|_| normalized)
+}
+
+fn update_proxy_url() -> Option<String> {
+    file_proxy()
+        .and_then(|proxy| usable_proxy_url(&proxy))
+        .or_else(|| env_proxy_url().and_then(|proxy| usable_proxy_url(&proxy)))
+        .or_else(|| desktop_http_proxy().and_then(|proxy| usable_proxy_url(&proxy)))
+}
+
+fn http_agent(timeout: Duration) -> ureq::Agent {
+    let mut builder = ureq::Agent::config_builder().timeout_global(Some(timeout));
+    let proxy_url = update_proxy_url();
+    if verbose_logging() && proxy_url.is_some() {
+        eprintln!("dsh-lite: update request uses a proxy");
+    }
+    if let Some(proxy_url) = proxy_url {
+        match ureq::Proxy::new(&proxy_url) {
+            Ok(proxy) => builder = builder.proxy(Some(proxy)),
+            Err(error) => {
+                if verbose_logging() {
+                    eprintln!("dsh-lite: ignoring invalid update proxy: {error}");
+                }
+                builder = builder.proxy(None);
+            }
+        }
+    } else {
+        builder = builder.proxy(None);
+    }
+    builder.build().into()
+}
+
+fn fetch_update_manifest_once(url: &str) -> Result<serde_json::Value, String> {
     let agent = http_agent(Duration::from_secs(20));
     let response = agent
         .get(url)
@@ -884,6 +974,31 @@ fn fetch_update_manifest(url: &str) -> Result<serde_json::Value, String> {
         .read_to_string(&mut text)
         .map_err(|error| format!("cannot read update manifest: {error}"))?;
     serde_json::from_str(&text).map_err(|error| format!("invalid update manifest: {error}"))
+}
+
+fn fetch_update_manifest(url: &str) -> Result<serde_json::Value, String> {
+    let mut last_error = String::new();
+    for attempt in 0..UPDATE_NETWORK_ATTEMPTS {
+        match fetch_update_manifest_once(url) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if verbose_logging() {
+                    eprintln!(
+                        "dsh-lite: update manifest attempt {}/{} failed: {error}",
+                        attempt + 1,
+                        UPDATE_NETWORK_ATTEMPTS
+                    );
+                }
+                last_error = error;
+                if attempt + 1 < UPDATE_NETWORK_ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(500 * (attempt as u64 + 1)));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "{last_error} (after {UPDATE_NETWORK_ATTEMPTS} attempts)"
+    ))
 }
 
 fn app_state_dir() -> PathBuf {
@@ -1101,6 +1216,86 @@ fn perform_update_check(app: &AppHandle) -> Result<(), String> {
     result
 }
 
+fn download_update_file(
+    app: &AppHandle,
+    pending: &PendingUpdate,
+    directory: &Path,
+    agent: &ureq::Agent,
+) -> Result<(tempfile::NamedTempFile, u64, u64), String> {
+    let mut response = agent
+        .get(&pending.url)
+        .header("user-agent", USER_AGENT)
+        .call()
+        .map_err(|error| format!("update download failed: {error}"))?;
+    let total = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    if total > MAX_UPDATE_BYTES {
+        return Err(format!("update is too large ({total} bytes)"));
+    }
+    let mut temp = tempfile::Builder::new()
+        .prefix(".dsh-lite-update-")
+        .tempfile_in(directory)
+        .map_err(|error| format!("cannot create update file: {error}"))?;
+    let mut reader = response.body_mut().as_reader();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0u64;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("update download interrupted: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        downloaded += read as u64;
+        if downloaded > MAX_UPDATE_BYTES {
+            return Err(format!(
+                "update is too large (over {MAX_UPDATE_BYTES} bytes)"
+            ));
+        }
+        temp.as_file_mut()
+            .write_all(&buffer[..read])
+            .map_err(|error| format!("cannot write update file: {error}"))?;
+        hasher.update(&buffer[..read]);
+        if last_emit.elapsed() >= Duration::from_millis(200) {
+            update_info_mut(app, |info| {
+                info.progress = downloaded;
+                info.total = total;
+            });
+            last_emit = Instant::now();
+        }
+    }
+    if total > 0 && downloaded != total {
+        return Err(format!(
+            "update download incomplete: expected {total} bytes, got {downloaded}"
+        ));
+    }
+    temp.as_file_mut()
+        .sync_all()
+        .map_err(|error| format!("cannot flush update file: {error}"))?;
+    let digest = hex::encode(hasher.finalize());
+    if !digest.eq_ignore_ascii_case(&pending.sha256) {
+        return Err(format!(
+            "update checksum mismatch: expected {}, got {digest}",
+            pending.sha256
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::Permissions::from_mode(0o755);
+        temp.as_file()
+            .set_permissions(permissions)
+            .map_err(|error| format!("cannot make update executable: {error}"))?;
+    }
+    Ok((temp, total, downloaded))
+}
+
 fn perform_update_download(app: &AppHandle) -> Result<(), String> {
     let pending = {
         let state = app.state::<UpdateState>();
@@ -1138,89 +1333,51 @@ fn perform_update_download(app: &AppHandle) -> Result<(), String> {
             .parent()
             .ok_or_else(|| "executable has no parent directory".to_string())?;
         let agent = http_agent(Duration::from_secs(600));
-        let mut response = agent
-            .get(&pending.url)
-            .header("user-agent", USER_AGENT)
-            .call()
-            .map_err(|error| format!("update download failed: {error}"))?;
-        let total = response
-            .headers()
-            .get("content-length")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(0);
-        if total > MAX_UPDATE_BYTES {
-            return Err(format!("update is too large ({total} bytes)"));
-        }
-        let mut temp = tempfile::Builder::new()
-            .prefix(".dsh-lite-update-")
-            .tempfile_in(directory)
-            .map_err(|error| format!("cannot create update file: {error}"))?;
-        let mut reader = response.body_mut().as_reader();
-        let mut buffer = [0u8; 64 * 1024];
-        let mut hasher = Sha256::new();
-        let mut downloaded = 0u64;
-        let mut last_emit = Instant::now() - Duration::from_secs(1);
-        loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|error| format!("update download interrupted: {error}"))?;
-            if read == 0 {
-                break;
-            }
-            downloaded += read as u64;
-            if downloaded > MAX_UPDATE_BYTES {
-                return Err(format!(
-                    "update is too large (over {MAX_UPDATE_BYTES} bytes)"
-                ));
-            }
-            temp.as_file_mut()
-                .write_all(&buffer[..read])
-                .map_err(|error| format!("cannot write update file: {error}"))?;
-            hasher.update(&buffer[..read]);
-            if last_emit.elapsed() >= Duration::from_millis(200) {
-                update_info_mut(app, |info| {
-                    info.progress = downloaded;
-                    info.total = total;
-                });
-                last_emit = Instant::now();
+        let mut last_error = String::new();
+        for attempt in 0..UPDATE_NETWORK_ATTEMPTS {
+            update_info_mut(app, |info| {
+                info.progress = 0;
+                info.total = 0;
+                info.error.clear();
+            });
+            match download_update_file(app, &pending, directory, &agent) {
+                Ok((temp, total, downloaded)) => {
+                    let (_file, path) = temp
+                        .keep()
+                        .map_err(|error| format!("cannot keep update file: {}", error.error))?;
+                    {
+                        let state = app.state::<UpdateState>();
+                        *state
+                            .temp
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+                    }
+                    update_info_mut(app, |info| {
+                        info.state = "ready".to_string();
+                        info.progress = downloaded;
+                        info.total = if total > 0 { total } else { downloaded };
+                        info.error.clear();
+                    });
+                    return Ok(());
+                }
+                Err(error) => {
+                    if verbose_logging() {
+                        eprintln!(
+                            "dsh-lite: update download attempt {}/{} failed: {error}",
+                            attempt + 1,
+                            UPDATE_NETWORK_ATTEMPTS
+                        );
+                    }
+                    last_error = error;
+                    if attempt + 1 < UPDATE_NETWORK_ATTEMPTS {
+                        std::thread::sleep(Duration::from_millis(1000 * (attempt as u64 + 1)));
+                    }
+                }
             }
         }
-        temp.as_file_mut()
-            .sync_all()
-            .map_err(|error| format!("cannot flush update file: {error}"))?;
-        let digest = hex::encode(hasher.finalize());
-        if !digest.eq_ignore_ascii_case(&pending.sha256) {
-            return Err(format!(
-                "update checksum mismatch: expected {}, got {digest}",
-                pending.sha256
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let permissions = std::fs::Permissions::from_mode(0o755);
-            temp.as_file()
-                .set_permissions(permissions)
-                .map_err(|error| format!("cannot make update executable: {error}"))?;
-        }
-        let (_file, path) = temp
-            .keep()
-            .map_err(|error| format!("cannot keep update file: {}", error.error))?;
-        {
-            let state = app.state::<UpdateState>();
-            *state
-                .temp
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
-        }
-        update_info_mut(app, |info| {
-            info.state = "ready".to_string();
-            info.progress = downloaded;
-            info.total = if total > 0 { total } else { downloaded };
-            info.error.clear();
-        });
-        Ok(())
+        Err(format!(
+            "{last_error} (after {UPDATE_NETWORK_ATTEMPTS} attempts)"
+        ))
     })();
     if let Err(error) = &result {
         update_info_mut(app, |info| {
@@ -3896,6 +4053,22 @@ mod tests {
         assert_eq!(
             clamp_main_window_size(small_work_area, None),
             (1000.0, 700.0)
+        );
+    }
+
+    #[test]
+    fn normalizes_proxy_urls() {
+        assert_eq!(
+            normalize_proxy_url("127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            normalize_proxy_url("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            normalize_proxy_url("socks5://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
         );
     }
 

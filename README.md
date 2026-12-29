@@ -147,6 +147,8 @@ window.addEventListener("dshshell:notification-click", (event) => {
 
 配置了更新源后，应用启动约 5 秒后会检查一次，并在 24 小时内不重复自动检查；也可以在设置面板中手动检查。
 发现有可用更新时，右下角齿轮按钮会出现提示点，设置面板的“应用更新”区域会显示版本、更新说明和下载/安装按钮。
+更新请求优先使用配置中的 `proxy`，未配置时使用 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量，
+Linux 上如果都没有则读取 GNOME 系统代理。清单和下载失败会自动重试 3 次，下载还会校验字节数和 SHA-256。
 替换前请确认当前程序目录可写；安装会中断正在运行的 DSH 任务。
 本仓库通过 GitHub Releases 发布：推送 `v*` 标签后，`.github/workflows/release.yml` 会构建 Linux 客户端，
 生成并上传 `latest.json` 与 `dsh-lite-shell`。将 `updateUrl` 设为
