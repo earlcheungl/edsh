@@ -103,8 +103,12 @@ autoInstallPeers: false
 EOF
 fi
 
-cp -f "$BIN" "$DSH_HOME/bin/dsh-lite-shell"
-chmod +x "$DSH_HOME/bin/dsh-lite-shell"
+# Replace the installed binary atomically: a running DSH Lite keeps using the
+# old inode until it restarts instead of failing with ETXTBSY.
+INSTALL_TMP="$DSH_HOME/bin/.dsh-lite-shell.$$"
+cp -f "$BIN" "$INSTALL_TMP"
+chmod +x "$INSTALL_TMP"
+mv -f "$INSTALL_TMP" "$DSH_HOME/bin/dsh-lite-shell"
 
 # Optional desktop integration: launcher + .desktop entry + icon.
 # Shell-first: the desktop entry starts the native client, which launches the
