@@ -69,6 +69,13 @@ const APP_BUILD: u64 = 1;
 /// GTK3 derives the Wayland `app_id` (and X11 WM_CLASS) from GLib's program
 /// name, not from the GtkApplication ID, so main() sets this explicitly.
 const APP_ID: &str = "dev.ecl.dsh-lite";
+const MAIN_WINDOW_SIZE_FILE: &str = ".window-size.json";
+const MAIN_WINDOW_DEFAULT_SIZE: (f64, f64) = (1280.0, 860.0);
+const MAIN_WINDOW_MIN_SIZE: (f64, f64) = (800.0, 600.0);
+/// GTK client-side decorations and shadow are included in `inner_size()` but
+/// not in the content area sized by `set_size()`. Reserve logical room for
+/// them when fitting a saved window into the monitor work area.
+const MAIN_WINDOW_DECORATION_MARGIN: (f64, f64) = (80.0, 140.0);
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const UPDATE_CHECK_SECONDS: u64 = 24 * 60 * 60;
@@ -2374,6 +2381,7 @@ fn lite_reveal_last_download(app: AppHandle) -> Result<(), String> {
 /// Rebuild the shell-first splash and launch the harness. Must run on the main
 /// thread, after the previous harness has stopped.
 fn rebuild_shell_first(app: &AppHandle, notice: Option<String>) {
+    save_main_window_size(app);
     let existing_splash = app.get_webview_window("splash");
     let labels: Vec<String> = app.webview_windows().keys().cloned().collect();
     for label in labels {
@@ -2663,6 +2671,103 @@ fn build_splash_window(
     builder.initialization_script(SETTINGS_SCRIPT).build()
 }
 
+fn main_window_size_limits(app: &AppHandle) -> ((f64, f64), (f64, f64)) {
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| {
+            app.available_monitors()
+                .ok()
+                .and_then(|monitors| monitors.into_iter().next())
+        });
+    let (max_width, max_height) = monitor
+        .map(|monitor| {
+            let scale = monitor.scale_factor();
+            let work = monitor.work_area();
+            (
+                (work.size.width as f64 / scale - MAIN_WINDOW_DECORATION_MARGIN.0).max(320.0),
+                (work.size.height as f64 / scale - MAIN_WINDOW_DECORATION_MARGIN.1).max(240.0),
+            )
+        })
+        .unwrap_or(MAIN_WINDOW_DEFAULT_SIZE);
+    let min_width = MAIN_WINDOW_MIN_SIZE.0.min(max_width);
+    let min_height = MAIN_WINDOW_MIN_SIZE.1.min(max_height);
+    ((min_width, min_height), (max_width, max_height))
+}
+
+fn clamp_main_window_size(
+    limits: ((f64, f64), (f64, f64)),
+    saved: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let ((min_width, min_height), (max_width, max_height)) = limits;
+    let (width, height) = saved.unwrap_or(MAIN_WINDOW_DEFAULT_SIZE);
+    (
+        width.clamp(min_width, max_width),
+        height.clamp(min_height, max_height),
+    )
+}
+
+fn preferred_main_window_size(app: &AppHandle) -> (f64, f64) {
+    let saved = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join(MAIN_WINDOW_SIZE_FILE)).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            let width = value.get("width")?.as_f64()?;
+            let height = value.get("height")?.as_f64()?;
+            (width.is_finite()
+                && height.is_finite()
+                && width >= 320.0
+                && height >= 240.0)
+                .then_some((width, height))
+        });
+    clamp_main_window_size(main_window_size_limits(app), saved)
+}
+
+fn window_content_size(window: &tauri::WebviewWindow) -> Option<(u32, u32)> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::GtkWindowExt as _;
+        if let Ok(gtk_window) = window.gtk_window() {
+            let (width, height) = gtk_window.size();
+            if width > 0 && height > 0 {
+                return Some((width as u32, height as u32));
+            }
+        }
+    }
+    let size = window.inner_size().ok()?;
+    let scale = window.scale_factor().ok()?;
+    let logical = size.to_logical::<f64>(scale);
+    (logical.width > 0.0 && logical.height > 0.0)
+        .then(|| (logical.width.round() as u32, logical.height.round() as u32))
+}
+
+fn save_main_window_size(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
+        return;
+    }
+    let Some((width, height)) = window_content_size(&window) else {
+        return;
+    };
+    let Ok(dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let payload = serde_json::json!({ "width": width, "height": height });
+    if let Ok(text) = serde_json::to_vec_pretty(&payload) {
+        let _ = std::fs::write(dir.join(MAIN_WINDOW_SIZE_FILE), text);
+    }
+}
+
 fn build_main_window(
     app: &AppHandle,
     dsh_url: Url,
@@ -2675,11 +2780,13 @@ fn build_main_window(
     let allowed_for_nav = allowed_origin.clone();
     let popup_app = app.clone();
     let download_app = app.clone();
+    let ((min_width, min_height), _) = main_window_size_limits(app);
+    let (window_width, window_height) = preferred_main_window_size(app);
 
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(dsh_url))
         .title("DeepSeek Harness")
-        .inner_size(1280.0, 860.0)
-        .min_inner_size(800.0, 600.0)
+        .inner_size(window_width, window_height)
+        .min_inner_size(min_width, min_height)
         .center()
         .visible(false)
         .initialization_script(SETTINGS_SCRIPT)
@@ -3346,10 +3453,14 @@ fn main() {
             show_window(app);
         }))
         .plugin(
+            // SIZE stays disabled: on Linux/GTK `inner_size()` includes the
+            // client-side decorations while `set_size()` sizes the content,
+            // so restoring the plugin's saved size grows the window on every
+            // launch. `save_main_window_size` persists the logical content
+            // size separately and clamps it to the monitor work area.
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::SIZE
-                        | tauri_plugin_window_state::StateFlags::POSITION
+                    tauri_plugin_window_state::StateFlags::POSITION
                         | tauri_plugin_window_state::StateFlags::MAXIMIZED,
                 )
                 .with_denylist(&["splash"])
@@ -3441,6 +3552,7 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 match window.label() {
                     "main" => {
+                        save_main_window_size(window.app_handle());
                         if TRAY_AVAILABLE.load(Ordering::SeqCst)
                             && !QUITTING.load(Ordering::SeqCst)
                         {
@@ -3467,6 +3579,7 @@ fn main() {
         .expect("failed to build DSH Lite");
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            save_main_window_size(app_handle);
             stop_child(app_handle);
         }
     });
@@ -3761,6 +3874,29 @@ mod tests {
             .map(|index| index + start)
             .expect("splash inline script end");
         check_js(&html[start..end]);
+    }
+
+    #[test]
+    fn main_window_size_is_clamped_to_the_work_area() {
+        let limits = ((800.0, 600.0), (1840.0, 913.0));
+        assert_eq!(
+            clamp_main_window_size(limits, None),
+            MAIN_WINDOW_DEFAULT_SIZE
+        );
+        assert_eq!(
+            clamp_main_window_size(limits, Some((4000.0, 3000.0))),
+            (1840.0, 913.0)
+        );
+        assert_eq!(
+            clamp_main_window_size(limits, Some((100.0, 100.0))),
+            (800.0, 600.0)
+        );
+
+        let small_work_area = ((800.0, 600.0), (1000.0, 700.0));
+        assert_eq!(
+            clamp_main_window_size(small_work_area, None),
+            (1000.0, 700.0)
+        );
     }
 
     #[test]

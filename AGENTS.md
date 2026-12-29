@@ -75,6 +75,13 @@ tray integration are Linux-focused.
   page) follows the system light/dark theme through `prefers-color-scheme`.
   Keep the shared colors in `dist/index.html`, `PAGE_THEME_SCRIPT` in
   `src-tauri/src/main.rs` and `OVERLAY_THEME` in `settings_overlay.js` in sync.
+- The window-state plugin owns only POSITION and MAXIMIZED. Do not re-enable
+  its SIZE flag on Linux/GTK: Tao's `inner_size()` includes the client-side
+  decorations while `set_size()` sizes the content, so the saved size grows
+  the window on every launch. `main` persists its logical content size in
+  `.window-size.json` under the app config dir and clamps it to the monitor
+  work area; fall back to `available_monitors()` when `primary_monitor()` is
+  unavailable on Wayland.
 - Remote IPC is intentionally narrow: only settings, restart, quit, download
   reveal, notification and the local-only safe-mode recovery commands (plus
   the notification plugin's permission/notify commands), and only for
