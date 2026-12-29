@@ -281,7 +281,7 @@ DSH_LITE_COMMAND='dsh web --port 0 --no-open' ./scripts/run-shell-test.sh
 - 安全模式恢复只针对 `web` profile；不会清除 `$DSH_HOME/cordis.patch.yml`，也不会自动升级或删除插件
 - 应用更新默认没有发布源，且当前只支持替换独立可执行文件（Unix）；发布清单需使用 HTTPS 和 SHA-256
 - 未实现双应用分屏、应用图标切换，以及 macOS 专属的透明度/置顶/菜单栏功能
-- 外观由系统 GTK/WebKit 主题决定，不内置主题切换
+- 外观（启动页、设置面板、下载提示和错误页）跟随系统 GTK/WebKit 的亮/暗主题，不内置主题切换
 - 安装脚本只提供 Linux 桌面集成；其他平台的 Tauri 构建需另行打包
 
 ## 许可与致谢

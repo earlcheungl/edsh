@@ -5,6 +5,65 @@
   const DOWNLOAD_FINISHED_EVENT = "dsh-lite-download-finished";
   const UPDATE_EVENT = "dsh-lite-update";
 
+  const OVERLAY_THEME = {
+    dark: {
+      "panel-bg": "#1b1b1f",
+      fg: "#e8e8ea",
+      label: "#c9c9d1",
+      muted: "#a9a9b3",
+      border: "#3a3a42",
+      "input-bg": "#111114",
+      "subtle-bg": "#151518",
+      "button-bg": "#26262c",
+      "button-fg": "#eee",
+      accent: "#4d5bd8",
+      "accent-strong": "#3a46b8",
+      "danger-bg": "#5a2a2a",
+      "danger-border": "#7a3a3a",
+      error: "#e08a8a",
+      warning: "#e0b060",
+      scrim: "rgba(0,0,0,.55)",
+      "panel-shadow": "rgba(0,0,0,.5)",
+      "toast-shadow": "rgba(0,0,0,.45)",
+      "control-bg": "rgba(20,20,24,.82)",
+      "control-border": "rgba(255,255,255,.25)",
+      "control-ring": "rgba(20,20,24,.9)",
+      "control-shadow": "rgba(0,0,0,.35)",
+    },
+    light: {
+      "panel-bg": "#ffffff",
+      fg: "#1c1c1f",
+      label: "#3a3a42",
+      muted: "#6b6b76",
+      border: "#d9d9e0",
+      "input-bg": "#ffffff",
+      "subtle-bg": "#f2f2f5",
+      "button-bg": "#f0f0f3",
+      "button-fg": "#1c1c1f",
+      accent: "#4d5bd8",
+      "accent-strong": "#3a46b8",
+      "danger-bg": "#b44141",
+      "danger-border": "#9c3535",
+      error: "#b42318",
+      warning: "#8a5a00",
+      scrim: "rgba(0,0,0,.35)",
+      "panel-shadow": "rgba(0,0,0,.22)",
+      "toast-shadow": "rgba(0,0,0,.18)",
+      "control-bg": "rgba(255,255,255,.86)",
+      "control-border": "rgba(0,0,0,.18)",
+      "control-ring": "rgba(255,255,255,.9)",
+      "control-shadow": "rgba(0,0,0,.16)",
+    },
+  };
+
+  function applyOverlayTheme(host, light) {
+    const palette = light ? OVERLAY_THEME.light : OVERLAY_THEME.dark;
+    host.style.setProperty("color-scheme", light ? "light" : "dark");
+    for (const name of Object.keys(palette)) {
+      host.style.setProperty("--dsh-lite-" + name, palette[name]);
+    }
+  }
+
   const STRINGS = {
     zh: {
       panelTitle: "DSH Lite 外壳设置",
@@ -305,7 +364,7 @@
 
     const toast = el(
       "div",
-      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483646;max-width:min(720px,92vw);box-sizing:border-box;padding:10px 12px;border:1px solid #3a3a42;border-radius:10px;background:#1b1b1f;color:#e8e8ea;box-shadow:0 6px 24px rgba(0,0,0,.45);font:13px system-ui,sans-serif;display:flex;gap:10px;align-items:center;",
+      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483646;max-width:min(720px,92vw);box-sizing:border-box;padding:10px 12px;border:1px solid var(--dsh-lite-border);border-radius:10px;background:var(--dsh-lite-panel-bg);color:var(--dsh-lite-fg);box-shadow:0 6px 24px var(--dsh-lite-toast-shadow);font:13px system-ui,sans-serif;display:flex;gap:10px;align-items:center;",
     );
     toast.className = "dsh-lite-download-toast";
 
@@ -315,12 +374,12 @@
         el("div", "font-weight:600;", name ? t("downloadCompleteName", { name: name }) : t("downloadComplete")),
       );
       if (path) {
-        text.appendChild(el("div", "margin-top:2px;color:#a9a9b3;font-size:12px;", path));
+        text.appendChild(el("div", "margin-top:2px;color:var(--dsh-lite-muted);font-size:12px;", path));
       }
     } else {
       text.appendChild(el("div", "font-weight:600;", t("downloadFailed")));
       if (name) {
-        text.appendChild(el("div", "margin-top:2px;color:#a9a9b3;font-size:12px;", name));
+        text.appendChild(el("div", "margin-top:2px;color:var(--dsh-lite-muted);font-size:12px;", name));
       }
     }
 
@@ -328,7 +387,7 @@
     if (success) {
       const reveal = el(
         "button",
-        "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 10px;background:#26262c;color:#eee;",
+        "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:6px 10px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
         t("revealInFolder"),
       );
       reveal.addEventListener("click", () => {
@@ -338,7 +397,7 @@
           })
           .catch((error) => {
             text.appendChild(
-              el("div", "margin-top:4px;color:#e08a8a;font-size:12px;", t("cannotOpenFolder") + error),
+              el("div", "margin-top:4px;color:var(--dsh-lite-error);font-size:12px;", t("cannotOpenFolder") + error),
             );
           });
       });
@@ -346,7 +405,7 @@
     }
     const close = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 10px;background:#26262c;color:#eee;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:6px 10px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
       t("close"),
     );
     close.addEventListener("click", () => toast.remove());
@@ -404,39 +463,39 @@
 
     const overlay = el(
       "div",
-      "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;",
+      "position:fixed;inset:0;z-index:2147483647;background:var(--dsh-lite-scrim);display:flex;align-items:center;justify-content:center;",
     );
     const panel = el(
       "div",
-      "width:min(760px,92vw);max-height:86vh;overflow:auto;box-sizing:border-box;padding:18px;border:1px solid #3a3a42;border-radius:12px;background:#1b1b1f;color:#e8e8ea;box-shadow:0 10px 40px rgba(0,0,0,.5);font:14px system-ui,sans-serif;",
+      "width:min(760px,92vw);max-height:86vh;overflow:auto;box-sizing:border-box;padding:18px;border:1px solid var(--dsh-lite-border);border-radius:12px;background:var(--dsh-lite-panel-bg);color:var(--dsh-lite-fg);box-shadow:0 10px 40px var(--dsh-lite-panel-shadow);font:14px system-ui,sans-serif;",
     );
     panel.className = "dsh-lite-panel";
     overlay.appendChild(panel);
 
     const title = el("h2", "margin:0 0 10px;font-size:17px;");
-    const source = el("div", "margin:0 0 8px;font-size:12px;color:#a9a9b3;");
-    const label = el("label", "display:block;margin:8px 0 4px;font-size:13px;color:#c9c9d1;");
+    const source = el("div", "margin:0 0 8px;font-size:12px;color:var(--dsh-lite-muted);");
+    const label = el("label", "display:block;margin:8px 0 4px;font-size:13px;color:var(--dsh-lite-label);");
     const textarea = el(
       "textarea",
-      "width:100%;box-sizing:border-box;min-height:120px;padding:10px;border:1px solid #3a3a42;border-radius:8px;background:#111114;color:#eee;font:12px ui-monospace,monospace;resize:vertical;",
+      "width:100%;box-sizing:border-box;min-height:120px;padding:10px;border:1px solid var(--dsh-lite-border);border-radius:8px;background:var(--dsh-lite-input-bg);color:var(--dsh-lite-button-fg);font:12px ui-monospace,monospace;resize:vertical;",
     );
     textarea.spellcheck = false;
-    const proxyLabel = el("label", "display:block;margin:10px 0 4px;font-size:13px;color:#c9c9d1;");
+    const proxyLabel = el("label", "display:block;margin:10px 0 4px;font-size:13px;color:var(--dsh-lite-label);");
     const proxyInput = el(
       "input",
-      "width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #3a3a42;border-radius:8px;background:#111114;color:#eee;font:13px ui-monospace,monospace;",
+      "width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--dsh-lite-border);border-radius:8px;background:var(--dsh-lite-input-bg);color:var(--dsh-lite-button-fg);font:13px ui-monospace,monospace;",
     );
     proxyInput.type = "text";
     proxyInput.placeholder = "http://127.0.0.1:7890";
 
     const languageRow = el(
       "label",
-      "display:flex;gap:8px;align-items:center;margin:10px 0 4px;font-size:13px;color:#c9c9d1;",
+      "display:flex;gap:8px;align-items:center;margin:10px 0 4px;font-size:13px;color:var(--dsh-lite-label);",
     );
     const languageLabel = el("span", "", "");
     const languageSelect = el(
       "select",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 8px;background:#111114;color:#eee;font:13px system-ui,sans-serif;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:6px 8px;background:var(--dsh-lite-input-bg);color:var(--dsh-lite-button-fg);font:13px system-ui,sans-serif;",
     );
     for (const value of ["system", "zh", "en"]) {
       const option = document.createElement("option");
@@ -448,49 +507,49 @@
 
     const notifyRow = el(
       "label",
-      "display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-size:13px;color:#c9c9d1;cursor:pointer;",
+      "display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-size:13px;color:var(--dsh-lite-label);cursor:pointer;",
     );
-    const notifyInput = el("input", "margin:2px 0 0;accent-color:#4d5bd8;");
+    const notifyInput = el("input", "margin:2px 0 0;accent-color:var(--dsh-lite-accent);");
     notifyInput.type = "checkbox";
     const notifyText = el("span", "", "");
     notifyRow.appendChild(notifyInput);
     notifyRow.appendChild(notifyText);
-    const notifyHint = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
-    const permissionHint = el("div", "margin:0 0 10px;font-size:12px;color:#e0b060;white-space:pre-wrap;");
+    const notifyHint = el("div", "margin:0 0 4px;font-size:12px;color:var(--dsh-lite-muted);white-space:pre-wrap;");
+    const permissionHint = el("div", "margin:0 0 10px;font-size:12px;color:var(--dsh-lite-warning);white-space:pre-wrap;");
 
     const lanRow = el(
       "label",
-      "display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-size:13px;color:#c9c9d1;cursor:pointer;",
+      "display:flex;gap:8px;align-items:flex-start;margin:12px 0 4px;font-size:13px;color:var(--dsh-lite-label);cursor:pointer;",
     );
-    const lanInput = el("input", "margin:2px 0 0;accent-color:#4d5bd8;");
+    const lanInput = el("input", "margin:2px 0 0;accent-color:var(--dsh-lite-accent);");
     lanInput.type = "checkbox";
     const lanText = el("span", "", "");
     lanRow.appendChild(lanInput);
     lanRow.appendChild(lanText);
-    const lanHint = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
-    const lanWarning = el("div", "margin:0 0 6px;font-size:12px;color:#e0b060;white-space:pre-wrap;display:none;");
+    const lanHint = el("div", "margin:0 0 4px;font-size:12px;color:var(--dsh-lite-muted);white-space:pre-wrap;");
+    const lanWarning = el("div", "margin:0 0 6px;font-size:12px;color:var(--dsh-lite-warning);white-space:pre-wrap;display:none;");
     const lanShareBox = el(
       "div",
-      "margin:6px 0 10px;padding:10px;border:1px solid #3a3a42;border-radius:8px;background:#151518;display:none;",
+      "margin:6px 0 10px;padding:10px;border:1px solid var(--dsh-lite-border);border-radius:8px;background:var(--dsh-lite-subtle-bg);display:none;",
     );
-    const lanActiveText = el("div", "margin:0 0 8px;font-size:13px;color:#c9c9d1;font-weight:600;");
+    const lanActiveText = el("div", "margin:0 0 8px;font-size:13px;color:var(--dsh-lite-label);font-weight:600;");
     const lanQr = el(
       "img",
       "display:block;width:180px;height:180px;margin:0 auto 8px;background:#fff;border-radius:4px;padding:4px;",
     );
-    const lanUrlLabel = el("div", "margin:0 0 4px;font-size:12px;color:#a9a9b3;");
+    const lanUrlLabel = el("div", "margin:0 0 4px;font-size:12px;color:var(--dsh-lite-muted);");
     const lanUrlInput = el(
       "input",
-      "width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #3a3a42;border-radius:6px;background:#111114;color:#eee;font:11px ui-monospace,monospace;",
+      "width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--dsh-lite-border);border-radius:6px;background:var(--dsh-lite-input-bg);color:var(--dsh-lite-button-fg);font:11px ui-monospace,monospace;",
     );
     lanUrlInput.type = "text";
     lanUrlInput.readOnly = true;
     const lanCopyRow = el("div", "display:flex;gap:8px;align-items:center;margin-top:8px;");
     const lanCopyBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:6px 10px;background:#26262c;color:#eee;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:6px 10px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
     );
-    const lanNote = el("div", "margin-top:8px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
+    const lanNote = el("div", "margin-top:8px;font-size:12px;color:var(--dsh-lite-muted);white-space:pre-wrap;");
     lanCopyRow.appendChild(lanCopyBtn);
     lanShareBox.appendChild(lanActiveText);
     lanShareBox.appendChild(lanQr);
@@ -499,48 +558,48 @@
     lanShareBox.appendChild(lanCopyRow);
     lanShareBox.appendChild(lanNote);
 
-    const hint = el("div", "margin:6px 0 10px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
+    const hint = el("div", "margin:6px 0 10px;font-size:12px;color:var(--dsh-lite-muted);white-space:pre-wrap;");
     const buttons = el("div", "display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;");
     const testNotifyBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
     );
     const closeBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
     );
     const saveBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
     );
     const restartBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #4d5bd8;border-radius:8px;padding:8px 14px;background:#3a46b8;color:#fff;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-accent);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-accent-strong);color:#fff;",
     );
     const quitBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #7a3a3a;border-radius:8px;padding:8px 14px;background:#5a2a2a;color:#fff;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-danger-border);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-danger-bg);color:#fff;",
     );
-    const status = el("div", "margin-top:8px;min-height:16px;font-size:12px;color:#a9a9b3;");
+    const status = el("div", "margin-top:8px;min-height:16px;font-size:12px;color:var(--dsh-lite-muted);");
 
     const updateTitle = el("h3", "margin:14px 0 6px;font-size:14px;");
-    const updateCurrent = el("div", "font-size:12px;color:#a9a9b3;");
-    const updateSource = el("div", "font-size:12px;color:#a9a9b3;white-space:pre-wrap;word-break:break-all;");
+    const updateCurrent = el("div", "font-size:12px;color:var(--dsh-lite-muted);");
+    const updateSource = el("div", "font-size:12px;color:var(--dsh-lite-muted);white-space:pre-wrap;word-break:break-all;");
     const updateButtons = el("div", "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;");
     const checkUpdateBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);",
     );
     const downloadUpdateBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #3a3a42;border-radius:8px;padding:8px 14px;background:#26262c;color:#eee;display:none;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);display:none;",
     );
     const installUpdateBtn = el(
       "button",
-      "cursor:pointer;border:1px solid #4d5bd8;border-radius:8px;padding:8px 14px;background:#3a46b8;color:#fff;display:none;",
+      "cursor:pointer;border:1px solid var(--dsh-lite-accent);border-radius:8px;padding:8px 14px;background:var(--dsh-lite-accent-strong);color:#fff;display:none;",
     );
-    const updateStatus = el("div", "margin-top:6px;font-size:12px;color:#a9a9b3;white-space:pre-wrap;");
-    const updateNotes = el("div", "margin-top:6px;font-size:12px;color:#c9c9d1;white-space:pre-wrap;");
+    const updateStatus = el("div", "margin-top:6px;font-size:12px;color:var(--dsh-lite-muted);white-space:pre-wrap;");
+    const updateNotes = el("div", "margin-top:6px;font-size:12px;color:var(--dsh-lite-label);white-space:pre-wrap;");
     updateButtons.appendChild(checkUpdateBtn);
     updateButtons.appendChild(downloadUpdateBtn);
     updateButtons.appendChild(installUpdateBtn);
@@ -947,15 +1006,23 @@
     host.id = "__dsh_lite_overlay";
     host.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;";
     const root = host.attachShadow({ mode: "open" });
+    const themeQuery = window.matchMedia("(prefers-color-scheme: light)");
+    const syncTheme = () => applyOverlayTheme(host, themeQuery.matches);
+    syncTheme();
+    if (typeof themeQuery.addEventListener === "function") {
+      themeQuery.addEventListener("change", syncTheme);
+    } else if (typeof themeQuery.addListener === "function") {
+      themeQuery.addListener(syncTheme);
+    }
     const button = el(
       "button",
-      "position:relative;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;cursor:pointer;border:1px solid rgba(255,255,255,.25);border-radius:999px;background:rgba(20,20,24,.82);color:#eee;box-shadow:0 2px 8px rgba(0,0,0,.35);",
+      "position:relative;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;cursor:pointer;border:1px solid var(--dsh-lite-control-border);border-radius:999px;background:var(--dsh-lite-control-bg);color:var(--dsh-lite-button-fg);box-shadow:0 2px 8px var(--dsh-lite-control-shadow);",
     );
     button.innerHTML =
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
     const badge = el(
       "span",
-      "position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:50%;background:#4d5bd8;box-shadow:0 0 0 2px rgba(20,20,24,.9);display:none;",
+      "position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:50%;background:var(--dsh-lite-accent);box-shadow:0 0 0 2px var(--dsh-lite-control-ring);display:none;",
     );
     button.appendChild(badge);
     updateBadge = badge;

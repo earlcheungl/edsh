@@ -71,6 +71,10 @@ tray integration are Linux-focused.
 - The settings overlay belongs on `document.documentElement` inside a Shadow
   DOM so DSH page styles and body replacement cannot remove it. Keep the
   control icon-only at the bottom-right corner.
+- Shell-owned UI (splash, settings overlay, download toast and error/recovery
+  page) follows the system light/dark theme through `prefers-color-scheme`.
+  Keep the shared colors in `dist/index.html`, `PAGE_THEME_SCRIPT` in
+  `src-tauri/src/main.rs` and `OVERLAY_THEME` in `settings_overlay.js` in sync.
 - Remote IPC is intentionally narrow: only settings, restart, quit, download
   reveal, notification and the local-only safe-mode recovery commands (plus
   the notification plugin's permission/notify commands), and only for

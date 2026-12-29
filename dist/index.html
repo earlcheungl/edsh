@@ -2,11 +2,31 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark light" />
     <title>DeepSeek Harness</title>
     <style>
-      body { margin: 0; background: #151517; color: #e8e8ea; font: 15px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; }
+      :root {
+        color-scheme: dark;
+        --dsh-lite-bg: #151517;
+        --dsh-lite-fg: #e8e8ea;
+        --dsh-lite-notice-border: #d4b45a;
+        --dsh-lite-notice-bg: rgba(212,180,90,.12);
+        --dsh-lite-notice-fg: #e8e2ce;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          color-scheme: light;
+          --dsh-lite-bg: #f5f5f7;
+          --dsh-lite-fg: #1c1c1f;
+          --dsh-lite-notice-border: #b8860b;
+          --dsh-lite-notice-bg: rgba(212,180,90,.18);
+          --dsh-lite-notice-fg: #5c4a12;
+        }
+      }
+      html { background: var(--dsh-lite-bg); }
+      body { margin: 0; background: var(--dsh-lite-bg); color: var(--dsh-lite-fg); font: 15px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; }
       main { max-width: 560px; padding: 32px; text-align: center; }
-      #notice { text-align: left; margin: 0 0 16px; padding: 10px 12px; border-left: 3px solid #d4b45a; border-radius: 4px; background: rgba(212,180,90,.12); color: #e8e2ce; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+      #notice { text-align: left; margin: 0 0 16px; padding: 10px 12px; border-left: 3px solid var(--dsh-lite-notice-border); border-radius: 4px; background: var(--dsh-lite-notice-bg); color: var(--dsh-lite-notice-fg); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
       #notice[hidden] { display: none; }
       #status { opacity: .75; font-size: 14px; white-space: pre-wrap; text-align: left; }
     </style>

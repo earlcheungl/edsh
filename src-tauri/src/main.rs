@@ -38,6 +38,28 @@ const DEFAULT_CAPABILITY_JSON: &str = include_str!("../capabilities/default.json
 const UPDATE_EVENT: &str = "dsh-lite-update";
 const UPDATE_URL_ENV: &str = "DSH_LITE_UPDATE_URL";
 const UPDATE_URL_KEY: &str = "updateUrl";
+/// Shell page colors for the error surface that replaces a loaded page. The
+/// inline custom properties keep working on pages with a restrictive CSP and
+/// let the colors follow a live system theme change. Keep the shared colors in
+/// sync with `dist/index.html`.
+const PAGE_THEME_SCRIPT: &str = r#"const pageThemeMedia = window.matchMedia('(prefers-color-scheme: light)');
+const pageThemePalettes = {
+  dark: { bg: '#151517', fg: '#e8e8ea', note: '#c8c8ce', 'notice-border': '#d4b45a', 'notice-bg': 'rgba(212,180,90,.12)', 'notice-fg': '#e8e2ce', 'button-bg': '#24242b', 'button-fg': '#eee', 'control-border': 'rgba(255,255,255,.25)' },
+  light: { bg: '#f5f5f7', fg: '#1c1c1f', note: '#55555f', 'notice-border': '#b8860b', 'notice-bg': 'rgba(212,180,90,.18)', 'notice-fg': '#5c4a12', 'button-bg': '#f0f0f3', 'button-fg': '#1c1c1f', 'control-border': 'rgba(0,0,0,.18)' },
+};
+const pageThemeApply = () => {
+  const palette = pageThemeMedia.matches ? pageThemePalettes.light : pageThemePalettes.dark;
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty('color-scheme', pageThemeMedia.matches ? 'light' : 'dark');
+  for (const name of Object.keys(palette)) rootStyle.setProperty('--dsh-lite-' + name, palette[name]);
+};
+pageThemeApply();
+if (!window.__dshLitePageTheme) {
+  window.__dshLitePageTheme = true;
+  if (typeof pageThemeMedia.addEventListener === 'function') pageThemeMedia.addEventListener('change', pageThemeApply);
+  else if (typeof pageThemeMedia.addListener === 'function') pageThemeMedia.addListener(pageThemeApply);
+}
+"#;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Bump for every release. The update manifest compares this build number
 /// when present, so same-version hotfixes can still be delivered.
@@ -1554,13 +1576,14 @@ fn error_page_script(
     recovery: Option<&RecoveryUiText>,
 ) -> String {
     let mut script = String::from("(() => {\n");
-    script.push_str("document.body.style.cssText = 'display:block;margin:0;background:#151517;color:#e8e8ea;';\n");
+    script.push_str(PAGE_THEME_SCRIPT);
+    script.push_str("document.body.style.cssText = 'display:block;margin:0;background:var(--dsh-lite-bg);color:var(--dsh-lite-fg);';\n");
     script.push_str("document.body.innerHTML = '';\n");
     script.push_str("const wrap = document.createElement('div');\n");
-    script.push_str("wrap.style.cssText = 'box-sizing:border-box;min-height:100vh;padding:24px;background:#151517;color:#e8e8ea;';\n");
+    script.push_str("wrap.style.cssText = 'box-sizing:border-box;min-height:100vh;padding:24px;background:var(--dsh-lite-bg);color:var(--dsh-lite-fg);';\n");
     if let Some(notice) = notice {
         script.push_str(&format!(
-            "const notice = document.createElement('p'); notice.style.cssText = 'max-width:900px;margin:0 0 14px;padding:10px 12px;border-left:3px solid #d4b45a;background:rgba(212,180,90,.12);color:#e8e2ce;font:13px system-ui,sans-serif;line-height:1.5;white-space:pre-wrap;'; notice.textContent = {}; wrap.appendChild(notice);\n",
+            "const notice = document.createElement('p'); notice.style.cssText = 'max-width:900px;margin:0 0 14px;padding:10px 12px;border-left:3px solid var(--dsh-lite-notice-border);background:var(--dsh-lite-notice-bg);color:var(--dsh-lite-notice-fg);font:13px system-ui,sans-serif;line-height:1.5;white-space:pre-wrap;'; notice.textContent = {}; wrap.appendChild(notice);\n",
             js_string(notice)
         ));
     }
@@ -1570,14 +1593,14 @@ fn error_page_script(
     ));
     if let Some(recovery) = recovery {
         script.push_str(&format!(
-            "const note = document.createElement('p'); note.style.cssText = 'max-width:900px;margin:0 0 12px;color:#c8c8ce;font:14px system-ui,sans-serif;line-height:1.5;white-space:pre-wrap;'; note.textContent = {}; wrap.appendChild(note);\n",
+            "const note = document.createElement('p'); note.style.cssText = 'max-width:900px;margin:0 0 12px;color:var(--dsh-lite-note);font:14px system-ui,sans-serif;line-height:1.5;white-space:pre-wrap;'; note.textContent = {}; wrap.appendChild(note);\n",
             js_string(&recovery.note)
         ));
         script.push_str(&format!(
-            "const btn = document.createElement('button'); btn.id = 'dsh-lite-recover'; btn.type = 'button'; btn.textContent = {}; btn.style.cssText = 'padding:8px 14px;border:1px solid rgba(255,255,255,.25);border-radius:8px;background:#24242b;color:#eee;font:14px system-ui,sans-serif;cursor:pointer;'; wrap.appendChild(btn);\n",
+            "const btn = document.createElement('button'); btn.id = 'dsh-lite-recover'; btn.type = 'button'; btn.textContent = {}; btn.style.cssText = 'padding:8px 14px;border:1px solid var(--dsh-lite-control-border);border-radius:8px;background:var(--dsh-lite-button-bg);color:var(--dsh-lite-button-fg);font:14px system-ui,sans-serif;cursor:pointer;'; wrap.appendChild(btn);\n",
             js_string(&recovery.button)
         ));
-        script.push_str("const status = document.createElement('div'); status.id = 'dsh-lite-recover-status'; status.style.cssText = 'margin-top:10px;color:#c8c8ce;font:13px system-ui,sans-serif;white-space:pre-wrap;'; wrap.appendChild(status);\n");
+        script.push_str("const status = document.createElement('div'); status.id = 'dsh-lite-recover-status'; status.style.cssText = 'margin-top:10px;color:var(--dsh-lite-note);font:13px system-ui,sans-serif;white-space:pre-wrap;'; wrap.appendChild(status);\n");
         script.push_str(&format!(
             "btn.addEventListener('click', () => {{ const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke; if (!invoke) {{ status.textContent = {}; return; }} btn.disabled = true; status.textContent = {}; invoke('lite_recover_profile').catch((error) => {{ btn.disabled = false; status.textContent = {} + error; }}); }});\n",
             js_string(&recovery.unavailable),
