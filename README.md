@@ -147,8 +147,10 @@ window.addEventListener("dshshell:notification-click", (event) => {
 
 配置了更新源后，应用启动约 5 秒后会检查一次，并在 24 小时内不重复自动检查；也可以在设置面板中手动检查。
 发现有可用更新时，右下角齿轮按钮会出现提示点，设置面板的“应用更新”区域会显示版本、更新说明和下载/安装按钮。
-替换前请确认当前程序目录可写；安装会中断正在运行的 DSH 任务。发布渠道、签名和打包格式确定后，只需补上更新源
-和对应的分发产物，当前检查和下载/安装逻辑可以直接复用。
+替换前请确认当前程序目录可写；安装会中断正在运行的 DSH 任务。
+本仓库通过 GitHub Releases 发布：推送 `v*` 标签后，`.github/workflows/release.yml` 会构建 Linux 客户端，
+生成并上传 `latest.json` 与 `dsh-lite-shell`。将 `updateUrl` 设为
+`https://github.com/earlcheungl/edsh/releases/latest/download/latest.json` 即可启用更新检查。
 
 Linux 上程序启动时会同步已安装的桌面图标与当前内嵌图标，并在需要时刷新 `hicolor` 图标缓存；安装脚本也会安装
 32/128/512 三种尺寸的图标并刷新缓存。

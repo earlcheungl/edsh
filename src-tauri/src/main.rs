@@ -63,7 +63,7 @@ if (!window.__dshLitePageTheme) {
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Bump for every release. The update manifest compares this build number
 /// when present, so same-version hotfixes can still be delivered.
-const APP_BUILD: u64 = 1;
+const APP_BUILD: u64 = 2;
 /// Keep in sync with the `identifier` in tauri.conf.json, the desktop entry
 /// installed by scripts/install.sh and the embedded hicolor icon names.
 /// GTK3 derives the Wayland `app_id` (and X11 WM_CLASS) from GLib's program

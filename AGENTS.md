@@ -192,6 +192,16 @@ When testing settings or overlay changes, a small local loopback test page can
 inspect the injected overlay, invoke the documented `lite_*` commands, and
 verify the config file. Report which checks were actually run.
 
+## Releases
+
+- Bump `version` in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`,
+  and `APP_BUILD` in `src-tauri/src/main.rs`, before tagging.
+- Pushing a `v<version>` tag runs `.github/workflows/release.yml`, which builds
+  the Linux client, writes `latest.json` with the matching build number and
+  binary SHA-256, and publishes both as GitHub release assets.
+- The repository update source is
+  `https://github.com/earlcheungl/edsh/releases/latest/download/latest.json`.
+
 ## Repository rules
 
 - Use Conventional Commits. Keep titles short and explain the reason in the

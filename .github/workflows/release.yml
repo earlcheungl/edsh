@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            file \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libsoup-3.0-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            wget
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cd src-tauri && cargo build --release --locked
+
+      - name: Prepare release assets
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag.removeprefix("v")
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          cargo_version = re.search(
+              r'^version = "([^"]+)"', Path("src-tauri/Cargo.toml").read_text(), re.M
+          ).group(1)
+          tauri_version = json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"]
+          build = int(
+              re.search(
+                  r"^const APP_BUILD: u64 = (\d+);",
+                  Path("src-tauri/src/main.rs").read_text(),
+                  re.M,
+              ).group(1)
+          )
+          if version != cargo_version or version != tauri_version:
+              raise SystemExit(
+                  f"tag {version} does not match Cargo/tauri versions "
+                  f"({cargo_version}/{tauri_version})"
+              )
+
+          binary = Path("src-tauri/target/release/dsh-lite-shell")
+          sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+
+          previous = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+              capture_output=True,
+              text=True,
+          )
+          revision_range = (
+              f"{previous.stdout.strip()}..{tag}"
+              if previous.returncode == 0 and previous.stdout.strip()
+              else tag
+          )
+          notes = []
+          for subject in subprocess.run(
+              ["git", "log", "--pretty=format:%s", revision_range],
+              capture_output=True,
+              text=True,
+              check=True,
+          ).stdout.splitlines():
+              subject = subject.strip()
+              if not subject or subject == "Init repository":
+                  continue
+              if subject.startswith("chore(release):"):
+                  continue
+              subject = re.sub(
+                  r"^(?:feat|fix|docs|refactor|test|ci|chore)(?:\([^)]*\))?:\s*",
+                  "",
+                  subject,
+              )
+              if subject:
+                  notes.append(subject)
+          notes = notes[:20]
+          if not notes:
+              notes = [f"Release {version}"]
+
+          url = f"https://github.com/{repo}/releases/download/{tag}/dsh-lite-shell"
+          manifest = {
+              "product": "DSH Lite",
+              "version": version,
+              "build": build,
+              "url": url,
+              "sha256": sha,
+              "notes": notes,
+              "notes_en": notes,
+          }
+          Path("latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+          )
+          Path("release-notes.md").write_text(
+              "\n".join(f"- {note}" for note in notes) + "\n"
+          )
+          PY
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            src-tauri/target/release/dsh-lite-shell \
+            latest.json \
+            --title "DSH Lite ${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md
