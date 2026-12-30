@@ -4,6 +4,7 @@
 
   const DOWNLOAD_FINISHED_EVENT = "dsh-lite-download-finished";
   const UPDATE_EVENT = "dsh-lite-update";
+  const THEME_EVENT = "dsh-lite-theme";
 
   const OVERLAY_THEME = {
     dark: {
@@ -80,6 +81,10 @@
       languageSystem: "跟随系统",
       languageZh: "中文",
       languageEn: "English",
+      themeLabel: "主题",
+      themeSystem: "跟随系统",
+      themeLight: "浅色",
+      themeDark: "深色",
       permissionDenied: "系统已拒绝通知权限，请在系统设置中允许 DSH Lite 发送通知后再试。",
       permissionPrompt: "首次发送通知时系统会询问权限。",
       commandHint: "命令通过登录 shell 运行；必须输出形如 dsh web: http://127.0.0.1:PORT/?token=... 的就绪行。",
@@ -105,7 +110,9 @@
       statusNotifyToggleFailed: "切换网页通知失败：",
       lanLabel: "局域网分享",
       lanHint: "开启后 DSH 会绑定当前局域网 IPv4，同一 Wi-Fi 下的设备可用链接或二维码访问。切换会自动重启 DSH，正在运行的任务会中断。",
+      lanHintExternal: "开启后 DSH 会在下次启动时绑定当前局域网 IPv4；插件/直启模式依赖已安装的 dsh-lite-shell 插件，保存设置后需重启 DSH（重新运行 dsh web）才会生效。",
       lanOnlyShellFirst: "局域网分享仅在 shell-first 模式可用。",
+      lanRestartDsh: "局域网分享设置已保存；请重启 DSH（重新运行 dsh web）后生效。",
       lanUnavailable: "未找到可用的局域网 IPv4 地址。",
       lanCommandMissing: "当前启动命令不会接收局域网参数；请使用默认命令，或在命令中引用 $DSH_LITE_WEB_ARGS。",
       lanActive: "局域网分享已开启",
@@ -121,9 +128,16 @@
       statusLanSaved: "局域网分享设置已保存",
       statusLanFailed: "切换局域网分享失败：",
       statusLanRestartFailed: "局域网分享已保存，但重启失败：",
+      statusLanExternalEnabled: "局域网分享已开启；请重启 DSH（重新运行 dsh web）后生效",
+      statusLanExternalDisabled: "局域网分享已关闭；请重启 DSH（重新运行 dsh web）后恢复回环监听",
       statusLanguageChanging: "正在切换语言…",
       statusLanguageChanged: "语言已切换",
       statusLanguageFailed: "切换语言失败：",
+      statusThemeChanging: "正在切换主题…",
+      statusThemeChanged: "主题已切换",
+      statusThemeFailed: "切换主题失败：",
+      clipboardNoImage: "剪贴板中没有可粘贴的图片",
+      clipboardPasteFailed: "粘贴图片失败：",
       downloadComplete: "下载完成",
       downloadCompleteName: "下载完成：{name}",
       downloadFailed: "下载失败",
@@ -132,7 +146,7 @@
       updateSection: "应用更新",
       updateCurrent: "当前版本：{version}（build {build}）",
       updateSource: "更新源：{url}",
-      updateSourceNone: "更新源：未配置（设置 DSH_LITE_UPDATE_URL 或配置 updateUrl）",
+      updateSourceNone: "更新源：已关闭（配置 updateUrl 为空）",
       checkUpdate: "检查更新",
       downloadUpdate: "下载更新",
       installUpdate: "安装并重启",
@@ -144,7 +158,7 @@
       updateReady: "更新已下载且校验通过，可以安装",
       updateInstalling: "正在安装更新并重启…",
       updateError: "更新失败：",
-      updateNotConfigured: "未配置更新源",
+      updateNotConfigured: "更新检查已关闭",
       updateBadge: "有可用更新",
       splashStarting: "正在启动 DeepSeek Harness…\n首次运行可能需要通过 npm 下载 DSH（可能需要几分钟）。",
     },
@@ -163,6 +177,10 @@
       languageSystem: "Follow system",
       languageZh: "中文",
       languageEn: "English",
+      themeLabel: "Theme",
+      themeSystem: "Follow system",
+      themeLight: "Light",
+      themeDark: "Dark",
       permissionDenied: "System notification permission is denied. Allow DSH Lite to send notifications in system settings and try again.",
       permissionPrompt: "The system asks for permission the first time a notification is sent.",
       commandHint: "The command runs through a login shell and must print a ready line like dsh web: http://127.0.0.1:PORT/?token=...",
@@ -188,7 +206,9 @@
       statusNotifyToggleFailed: "Failed to change web notifications: ",
       lanLabel: "LAN sharing",
       lanHint: "Binds DSH to the current LAN IPv4 so devices on the same Wi-Fi can open the link or QR code. Toggling restarts DSH and interrupts running tasks.",
+      lanHintExternal: "DSH binds the current LAN IPv4 on its next start. Plugin/direct mode relies on the installed dsh-lite-shell plugin; restart DSH (run dsh web again) for the saved setting to take effect.",
       lanOnlyShellFirst: "LAN sharing is only available in shell-first mode.",
+      lanRestartDsh: "The LAN sharing setting was saved; restart DSH (run dsh web again) for it to take effect.",
       lanUnavailable: "No usable LAN IPv4 address was found.",
       lanCommandMissing: "The launch command does not accept LAN arguments; use the default command or reference $DSH_LITE_WEB_ARGS in it.",
       lanActive: "LAN sharing is on",
@@ -204,9 +224,16 @@
       statusLanSaved: "LAN sharing setting saved",
       statusLanFailed: "Failed to change LAN sharing: ",
       statusLanRestartFailed: "LAN sharing saved, but restart failed: ",
+      statusLanExternalEnabled: "LAN sharing enabled; restart DSH (run dsh web again) for it to take effect",
+      statusLanExternalDisabled: "LAN sharing disabled; restart DSH (run dsh web again) to return to loopback",
       statusLanguageChanging: "Changing language…",
       statusLanguageChanged: "Language changed",
       statusLanguageFailed: "Failed to change language: ",
+      statusThemeChanging: "Changing theme…",
+      statusThemeChanged: "Theme changed",
+      statusThemeFailed: "Failed to change theme: ",
+      clipboardNoImage: "No image found on the clipboard",
+      clipboardPasteFailed: "Could not paste the clipboard image: ",
       downloadComplete: "Download complete",
       downloadCompleteName: "Download complete: {name}",
       downloadFailed: "Download failed",
@@ -215,7 +242,7 @@
       updateSection: "Application update",
       updateCurrent: "Current version: {version} (build {build})",
       updateSource: "Update source: {url}",
-      updateSourceNone: "Update source: not configured (set DSH_LITE_UPDATE_URL or config updateUrl)",
+      updateSourceNone: "Update source: disabled (config updateUrl is empty)",
       checkUpdate: "Check for updates",
       downloadUpdate: "Download update",
       installUpdate: "Install and restart",
@@ -227,7 +254,7 @@
       updateReady: "Update downloaded and verified; ready to install",
       updateInstalling: "Installing update and restarting…",
       updateError: "Update failed: ",
-      updateNotConfigured: "Update source is not configured",
+      updateNotConfigured: "Update checks are disabled",
       updateBadge: "Update available",
       splashStarting: "Starting the harness…\nFirst run may resolve/download DSH via npm (this can take several minutes).",
     },
@@ -238,11 +265,90 @@
     return language.indexOf("zh") === 0 ? "zh" : "en";
   }
 
+  function normalizeTheme(value) {
+    return value === "light" || value === "dark" ? value : "system";
+  }
+
   let currentLanguage = initialLanguage();
+  let currentThemeSetting = normalizeTheme(window.__DSH_LITE_THEME_SETTING__);
   let refreshChrome = function () {};
   let latestUpdateInfo = null;
   let activeUpdateRenderer = null;
   let updateBadge = null;
+  let overlayHost = null;
+  let overlayRoot = null;
+  const overlayThemeMedia = window.matchMedia("(prefers-color-scheme: light)");
+
+  function overlayShouldUseLightTheme() {
+    if (currentThemeSetting === "light") return true;
+    if (currentThemeSetting === "dark") return false;
+    return overlayThemeMedia.matches;
+  }
+
+  function syncOverlayTheme() {
+    if (overlayHost) applyOverlayTheme(overlayHost, overlayShouldUseLightTheme());
+  }
+
+  function applyThemeSetting(value) {
+    currentThemeSetting = normalizeTheme(value);
+    window.__DSH_LITE_THEME_SETTING__ = currentThemeSetting;
+    syncOverlayTheme();
+    for (const applyPageTheme of [window.__dshLitePageThemeApply, window.__dshLiteApplyTheme]) {
+      if (typeof applyPageTheme !== "function") continue;
+      try {
+        applyPageTheme();
+      } catch (_error) {
+        // best-effort sync of shell surfaces on the current document
+      }
+    }
+  }
+
+  function jumpToNotificationSession(sessionId) {
+    const id = String(sessionId || "").trim();
+    if (!id) return;
+    const key = "session:" + id;
+    const findRow = () => {
+      for (const row of Array.from(document.querySelectorAll("[data-row-key]"))) {
+        if (row.getAttribute("data-row-key") === key) return row;
+      }
+      return null;
+    };
+    const activate = () => {
+      const row = findRow();
+      if (!row) return false;
+      try {
+        row.scrollIntoView({ block: "center" });
+      } catch (_error) {
+        // best-effort scroll into the visible session list
+      }
+      if (typeof row.click === "function") {
+        row.click();
+      } else {
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      }
+      return true;
+    };
+    if (activate()) return;
+    // The sidebar rows unmount while it is collapsed. Expand it through the
+    // sidebar's own controls and wait for the session list to render.
+    if (!document.querySelector("[data-sidebar-scrollport]")) {
+      const opener = document.querySelector("[data-sidebar-opener], [data-sidebar-toggle]");
+      if (opener && typeof opener.click === "function") opener.click();
+    }
+    let finished = false;
+    let observer = null;
+    let timer = null;
+    const cleanup = () => {
+      finished = true;
+      if (observer) observer.disconnect();
+      if (timer !== null) clearTimeout(timer);
+    };
+    observer = new MutationObserver(() => {
+      if (!finished && activate()) cleanup();
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    timer = setTimeout(cleanup, 6000);
+  }
 
   function handleUpdateInfo(info) {
     if (!info || typeof info !== "object") return;
@@ -346,6 +452,15 @@
     // best-effort page notification bridge
   }
 
+  try {
+    window.addEventListener("dshshell:notification-click", (event) => {
+      const detail = event && event.detail;
+      if (detail && detail.sessionId) jumpToNotificationSession(detail.sessionId);
+    });
+  } catch (_error) {
+    // best-effort navigation to the notification's session
+  }
+
   function el(tag, style, text) {
     const node = document.createElement(tag);
     if (style) node.style.cssText = style;
@@ -417,6 +532,154 @@
     setTimeout(() => {
       if (toast.isConnected) toast.remove();
     }, success ? 12000 : 20000);
+  }
+
+  function showTransientToast(message) {
+    if (!overlayRoot || !message) return;
+    const existing = overlayRoot.querySelector(".dsh-lite-transient-toast");
+    if (existing) existing.remove();
+    const toast = el(
+      "div",
+      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483646;max-width:min(620px,90vw);box-sizing:border-box;padding:10px 12px;border:1px solid var(--dsh-lite-border);border-radius:10px;background:var(--dsh-lite-panel-bg);color:var(--dsh-lite-fg);box-shadow:0 6px 24px var(--dsh-lite-toast-shadow);font:13px system-ui,sans-serif;white-space:pre-wrap;",
+      message,
+    );
+    toast.className = "dsh-lite-transient-toast";
+    overlayRoot.appendChild(toast);
+    setTimeout(() => {
+      if (toast.isConnected) toast.remove();
+    }, 4000);
+  }
+
+  function clipboardHasFileItem(transfer) {
+    for (const item of Array.from(transfer.items || [])) {
+      if (item.kind === "file") return true;
+    }
+    return false;
+  }
+
+  function clipboardShouldPasteImage(transfer) {
+    if (!transfer || clipboardHasFileItem(transfer)) return false;
+    for (const item of Array.from(transfer.items || [])) {
+      if (item.kind === "string" && String(item.type || "").indexOf("image/") === 0) return true;
+    }
+    for (const type of Array.from(transfer.types || [])) {
+      if (type === "Files" || String(type).indexOf("image/") === 0) return true;
+    }
+    return transfer.getData("text/plain") === "" && transfer.getData("text/html") === "";
+  }
+
+  function clipboardImageAllowed() {
+    if (location.protocol === "tauri:" || location.hostname === "tauri.localhost") return true;
+    return (
+      location.hostname === "127.0.0.1" ||
+      location.hostname === "localhost" ||
+      location.hostname === "::1" ||
+      location.hostname === "[::1]"
+    );
+  }
+
+  function dispatchSyntheticPaste(target, transfer) {
+    const node = target && target.isConnected ? target : document.activeElement || document.body;
+    if (!node) return;
+    let event;
+    try {
+      event = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: transfer,
+      });
+    } catch (_error) {
+      event = new Event("paste", { bubbles: true, cancelable: true });
+    }
+    if (!event.clipboardData) {
+      try {
+        Object.defineProperty(event, "clipboardData", { value: transfer });
+      } catch (_error) {
+        return;
+      }
+    }
+    node.dispatchEvent(event);
+  }
+
+  function pasteTextFallback(target, text, html) {
+    if (!text && !html) return false;
+    const node = target && target.isConnected ? target : document.activeElement;
+    const tag = node && node.tagName ? node.tagName : "";
+    if ((tag === "INPUT" || tag === "TEXTAREA") && typeof node.value === "string") {
+      if (text) {
+        node.focus();
+        try {
+          document.execCommand("insertText", false, text);
+        } catch (_error) {
+          // best-effort fallback for a native text control
+        }
+      }
+      return true;
+    }
+    let transfer;
+    try {
+      transfer = new DataTransfer();
+    } catch (_error) {
+      return false;
+    }
+    if (html) transfer.setData("text/html", html);
+    if (text) transfer.setData("text/plain", text);
+    dispatchSyntheticPaste(node, transfer);
+    return true;
+  }
+
+  function dispatchImagePaste(target, encoded, text, html) {
+    let binary;
+    try {
+      binary = atob(String(encoded));
+    } catch (_error) {
+      return false;
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    const file = new File([bytes], "clipboard.png", { type: "image/png" });
+    let transfer;
+    try {
+      transfer = new DataTransfer();
+    } catch (_error) {
+      return false;
+    }
+    transfer.items.add(file);
+    if (html) transfer.setData("text/html", html);
+    if (text) transfer.setData("text/plain", text);
+    dispatchSyntheticPaste(target, transfer);
+    return true;
+  }
+
+  function installClipboardImagePaste() {
+    if (window.__dshLiteClipboardPasteInstalled) return;
+    window.__dshLiteClipboardPasteInstalled = true;
+    window.addEventListener(
+      "paste",
+      (event) => {
+        if (!clipboardImageAllowed()) return;
+        const transfer = event.clipboardData;
+        if (!clipboardShouldPasteImage(transfer)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const target = event.target;
+        const text = transfer.getData("text/plain");
+        const html = transfer.getData("text/html");
+        invoke("lite_read_clipboard_image")
+          .then((encoded) => {
+            if (encoded && dispatchImagePaste(target, encoded, text, html)) return;
+            if (pasteTextFallback(target, text, html)) return;
+            showTransientToast(t("clipboardNoImage"));
+          })
+          .catch((error) => {
+            if (pasteTextFallback(target, text, html)) return;
+            showTransientToast(t("clipboardPasteFailed") + error);
+          });
+      },
+      true,
+    );
   }
 
   function listenToEvent(eventName, handler, attempt) {
@@ -504,6 +767,23 @@
     }
     languageRow.appendChild(languageLabel);
     languageRow.appendChild(languageSelect);
+
+    const themeRow = el(
+      "label",
+      "display:flex;gap:8px;align-items:center;margin:10px 0 4px;font-size:13px;color:var(--dsh-lite-label);",
+    );
+    const themeLabel = el("span", "", "");
+    const themeSelect = el(
+      "select",
+      "cursor:pointer;border:1px solid var(--dsh-lite-border);border-radius:8px;padding:6px 8px;background:var(--dsh-lite-input-bg);color:var(--dsh-lite-button-fg);font:13px system-ui,sans-serif;",
+    );
+    for (const value of ["system", "light", "dark"]) {
+      const option = document.createElement("option");
+      option.value = value;
+      themeSelect.appendChild(option);
+    }
+    themeRow.appendChild(themeLabel);
+    themeRow.appendChild(themeSelect);
 
     const notifyRow = el(
       "label",
@@ -616,6 +896,7 @@
     panel.appendChild(proxyLabel);
     panel.appendChild(proxyInput);
     panel.appendChild(languageRow);
+    panel.appendChild(themeRow);
     panel.appendChild(notifyRow);
     panel.appendChild(notifyHint);
     panel.appendChild(permissionHint);
@@ -643,6 +924,7 @@
       label.textContent = t("commandLabel");
       proxyLabel.textContent = t("proxyLabel");
       languageLabel.textContent = t("languageLabel");
+      themeLabel.textContent = t("themeLabel");
       notifyText.textContent = t("notifyLabel");
       notifyHint.textContent = t("notifyHint");
       testNotifyBtn.textContent = t("testNotify");
@@ -651,7 +933,7 @@
       restartBtn.textContent = t("restart");
       quitBtn.textContent = t("quit");
       lanText.textContent = t("lanLabel");
-      lanHint.textContent = t("lanHint");
+      lanHint.textContent = t(lastLanInfo && lastLanInfo.external ? "lanHintExternal" : "lanHint");
       lanActiveText.textContent = t("lanActive");
       lanUrlLabel.textContent = t("lanUrlLabel");
       lanCopyBtn.textContent = t("copyLink");
@@ -670,6 +952,14 @@
       };
       for (const option of languageSelect.options) {
         option.textContent = optionLabels[option.value] || option.value;
+      }
+      const themeOptionLabels = {
+        system: t("themeSystem"),
+        light: t("themeLight"),
+        dark: t("themeDark"),
+      };
+      for (const option of themeSelect.options) {
+        option.textContent = themeOptionLabels[option.value] || option.value;
       }
 
       if (info) {
@@ -774,12 +1064,14 @@
         lanQr.removeAttribute("src");
         return;
       }
+      lanHint.textContent = t(info.external ? "lanHintExternal" : "lanHint");
       lanInput.checked = Boolean(info.enabled);
       lanInput.disabled = !info.supported;
       let warning = "";
       if (!info.supported) warning = t("lanOnlyShellFirst");
-      else if (!info.command_ready) warning = t("lanCommandMissing");
+      else if (!info.external && !info.command_ready) warning = t("lanCommandMissing");
       else if (!info.available) warning = t("lanUnavailable");
+      else if (info.external && info.enabled !== info.active) warning = t("lanRestartDsh");
       lanWarning.textContent = warning;
       lanWarning.style.display = warning ? "block" : "none";
       currentLanUrl = info.url || "";
@@ -841,6 +1133,8 @@
         notifyInput.checked = info.web_notifications !== false;
         languageSelect.value =
           info.language === "zh" || info.language === "en" ? info.language : "system";
+        themeSelect.value = normalizeTheme(info.theme);
+        applyThemeSetting(info.theme);
         applyEffectiveLanguage(info.effective_language);
         refreshChrome();
         applyTexts(info);
@@ -860,6 +1154,7 @@
           refreshChrome();
           languageSelect.value =
             info.language === "zh" || info.language === "en" ? info.language : "system";
+          themeSelect.value = normalizeTheme(info.theme);
           applyTexts(info);
           applyLanWarningForLanguage();
           renderUpdate(latestUpdateInfo);
@@ -867,6 +1162,22 @@
         })
         .catch((error) => {
           status.textContent = t("statusLanguageFailed") + error;
+        });
+    });
+
+    themeSelect.addEventListener("change", () => {
+      const theme = normalizeTheme(themeSelect.value);
+      const previous = currentThemeSetting;
+      status.textContent = t("statusThemeChanging");
+      applyThemeSetting(theme);
+      invoke("lite_set_theme", { theme: theme })
+        .then(() => {
+          status.textContent = t("statusThemeChanged");
+        })
+        .catch((error) => {
+          applyThemeSetting(previous);
+          themeSelect.value = previous;
+          status.textContent = t("statusThemeFailed") + error;
         });
     });
 
@@ -890,6 +1201,12 @@
         .then((info) => {
           applyLanInfo(info);
           if (info.supported && info.restart_required) {
+            if (info.external) {
+              status.textContent = enabled
+                ? t("statusLanExternalEnabled")
+                : t("statusLanExternalDisabled");
+              return undefined;
+            }
             status.textContent = enabled ? t("statusLanEnabled") : t("statusLanDisabled");
             return invoke("lite_restart_harness").catch((error) => {
               status.textContent = t("statusLanRestartFailed") + error;
@@ -966,6 +1283,7 @@
         proxy: proxyInput.value,
         webNotifications: currentWebNotifications(),
         language: languageSelect.value,
+        theme: themeSelect.value,
       })
         .then(() => {
           status.textContent = t("statusSaved");
@@ -982,6 +1300,7 @@
         proxy: proxyInput.value,
         webNotifications: currentWebNotifications(),
         language: languageSelect.value,
+        theme: themeSelect.value,
       })
         .then(() => invoke("lite_restart_harness"))
         .catch((error) => {
@@ -1006,13 +1325,13 @@
     host.id = "__dsh_lite_overlay";
     host.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;";
     const root = host.attachShadow({ mode: "open" });
-    const themeQuery = window.matchMedia("(prefers-color-scheme: light)");
-    const syncTheme = () => applyOverlayTheme(host, themeQuery.matches);
-    syncTheme();
-    if (typeof themeQuery.addEventListener === "function") {
-      themeQuery.addEventListener("change", syncTheme);
-    } else if (typeof themeQuery.addListener === "function") {
-      themeQuery.addListener(syncTheme);
+    overlayRoot = root;
+    overlayHost = host;
+    syncOverlayTheme();
+    if (typeof overlayThemeMedia.addEventListener === "function") {
+      overlayThemeMedia.addEventListener("change", syncOverlayTheme);
+    } else if (typeof overlayThemeMedia.addListener === "function") {
+      overlayThemeMedia.addListener(syncOverlayTheme);
     }
     const button = el(
       "button",
@@ -1036,13 +1355,16 @@
     button.addEventListener("click", () => openPanel(host, root));
     root.appendChild(button);
     rootEl.appendChild(host);
+    installClipboardImagePaste();
     listenToEvent(DOWNLOAD_FINISHED_EVENT, (payload) => showDownloadToast(root, payload));
     listenToEvent(UPDATE_EVENT, handleUpdateInfo);
+    listenToEvent(THEME_EVENT, applyThemeSetting);
     invoke("lite_get_update_state")
       .then(handleUpdateInfo)
       .catch(() => {});
     invoke("lite_get_settings")
       .then((info) => {
+        applyThemeSetting(info.theme);
         if (applyEffectiveLanguage(info.effective_language)) {
           refreshChrome();
         }

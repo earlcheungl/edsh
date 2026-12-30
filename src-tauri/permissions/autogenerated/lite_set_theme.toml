@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lite-set-theme"
+description = "Enables the lite_set_theme command without any pre-configured scope."
+commands.allow = ["lite_set_theme"]
+
+[[permission]]
+identifier = "deny-lite-set-theme"
+description = "Denies the lite_set_theme command without any pre-configured scope."
+commands.deny = ["lite_set_theme"]

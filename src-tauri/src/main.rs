@@ -31,13 +31,18 @@ static RECOVERY_NOTICE: Mutex<Option<String>> = Mutex::new(None);
 const SETTINGS_SCRIPT: &str = include_str!("settings_overlay.js");
 const WEB_NOTIFICATIONS_KEY: &str = "webNotifications";
 const LANGUAGE_KEY: &str = "language";
+const THEME_KEY: &str = "theme";
 const LAN_SHARE_KEY: &str = "lanShare";
+const LAN_IP_KEY: &str = "lanIp";
 const WEB_ARGS_ENV: &str = "DSH_LITE_WEB_ARGS";
 const DOWNLOAD_FINISHED_EVENT: &str = "dsh-lite-download-finished";
 const DEFAULT_CAPABILITY_JSON: &str = include_str!("../capabilities/default.json");
 const UPDATE_EVENT: &str = "dsh-lite-update";
+const THEME_EVENT: &str = "dsh-lite-theme";
 const UPDATE_URL_ENV: &str = "DSH_LITE_UPDATE_URL";
 const UPDATE_URL_KEY: &str = "updateUrl";
+const DEFAULT_UPDATE_URL: &str =
+    "https://github.com/earlcheungl/edsh/releases/latest/download/latest.json";
 /// Shell page colors for the error surface that replaces a loaded page. The
 /// inline custom properties keep working on pages with a restrictive CSP and
 /// let the colors follow a live system theme change. Keep the shared colors in
@@ -47,13 +52,19 @@ const pageThemePalettes = {
   dark: { bg: '#151517', fg: '#e8e8ea', note: '#c8c8ce', 'notice-border': '#d4b45a', 'notice-bg': 'rgba(212,180,90,.12)', 'notice-fg': '#e8e2ce', 'button-bg': '#24242b', 'button-fg': '#eee', 'control-border': 'rgba(255,255,255,.25)' },
   light: { bg: '#f5f5f7', fg: '#1c1c1f', note: '#55555f', 'notice-border': '#b8860b', 'notice-bg': 'rgba(212,180,90,.18)', 'notice-fg': '#5c4a12', 'button-bg': '#f0f0f3', 'button-fg': '#1c1c1f', 'control-border': 'rgba(0,0,0,.18)' },
 };
+const pageThemeIsLight = () => {
+  const setting = window.__DSH_LITE_THEME_SETTING__;
+  return setting === 'light' || (setting !== 'dark' && pageThemeMedia.matches);
+};
 const pageThemeApply = () => {
-  const palette = pageThemeMedia.matches ? pageThemePalettes.light : pageThemePalettes.dark;
+  const light = pageThemeIsLight();
+  const palette = light ? pageThemePalettes.light : pageThemePalettes.dark;
   const rootStyle = document.documentElement.style;
-  rootStyle.setProperty('color-scheme', pageThemeMedia.matches ? 'light' : 'dark');
+  rootStyle.setProperty('color-scheme', light ? 'light' : 'dark');
   for (const name of Object.keys(palette)) rootStyle.setProperty('--dsh-lite-' + name, palette[name]);
 };
 pageThemeApply();
+window.__dshLitePageThemeApply = pageThemeApply;
 if (!window.__dshLitePageTheme) {
   window.__dshLitePageTheme = true;
   if (typeof pageThemeMedia.addEventListener === 'function') pageThemeMedia.addEventListener('change', pageThemeApply);
@@ -87,6 +98,7 @@ const PROFILE_PATCH_FILENAME: &str = "cordis.patch.yml";
 /// The safe-mode recovery action must stay local-only: the LAN capability filter
 /// in `shell_permissions` removes this permission.
 const RECOVERY_PERMISSION: &str = "allow-lite-recover-profile";
+const CLIPBOARD_PERMISSION: &str = "allow-lite-read-clipboard-image";
 const USER_AGENT: &str = concat!("DSH-Lite/", env!("CARGO_PKG_VERSION"));
 const APP_ICON_32: &[u8] = include_bytes!("../icons/32x32.png");
 const APP_ICON_128: &[u8] = include_bytes!("../icons/128x128.png");
@@ -319,6 +331,7 @@ struct SettingsInfo {
     web_notifications: bool,
     notification_permission: String,
     language: String,
+    theme: String,
     effective_language: String,
     source: String,
     config_path: String,
@@ -431,6 +444,18 @@ fn language_setting() -> String {
         .unwrap_or_else(|| "system".to_string())
 }
 
+fn theme_setting() -> String {
+    file_config()
+        .and_then(|config| {
+            config
+                .get(THEME_KEY)
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .filter(|value| matches!(value.as_str(), "light" | "dark"))
+        .unwrap_or_else(|| "system".to_string())
+}
+
 fn system_language() -> String {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         let Ok(value) = std::env::var(key) else {
@@ -468,11 +493,21 @@ fn lan_share_enabled() -> bool {
 fn set_lan_share_in_document(
     document: &mut serde_json::Map<String, serde_json::Value>,
     enabled: bool,
+    lan_ip: Option<&str>,
 ) {
     if enabled {
         document.insert(LAN_SHARE_KEY.into(), serde_json::Value::Bool(true));
+        if let Some(lan_ip) = lan_ip {
+            document.insert(
+                LAN_IP_KEY.into(),
+                serde_json::Value::String(lan_ip.to_string()),
+            );
+        } else {
+            document.remove(LAN_IP_KEY);
+        }
     } else {
         document.remove(LAN_SHARE_KEY);
+        document.remove(LAN_IP_KEY);
     }
 }
 
@@ -482,6 +517,13 @@ fn usable_lan_ipv4(ip: Ipv4Addr) -> bool {
         && !ip.is_link_local()
         && ip != Ipv4Addr::BROADCAST
         && !ip.is_multicast()
+}
+
+fn lan_ip_from_url(url: &Url) -> Option<String> {
+    match url.host() {
+        Some(Host::Ipv4(ip)) if usable_lan_ipv4(ip) => Some(ip.to_string()),
+        _ => None,
+    }
 }
 
 fn is_private_ipv4(ip: Ipv4Addr) -> bool {
@@ -616,7 +658,9 @@ fn shell_permissions() -> Vec<String> {
             permissions
                 .into_iter()
                 .filter_map(|permission| permission.as_str().map(str::to_string))
-                .filter(|permission| permission != RECOVERY_PERMISSION)
+                .filter(|permission| {
+                    permission != RECOVERY_PERMISSION && permission != CLIPBOARD_PERMISSION
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -693,6 +737,7 @@ fn render_qr_svg(data: &str) -> String {
 #[derive(serde::Serialize)]
 struct LanShareInfo {
     supported: bool,
+    external: bool,
     enabled: bool,
     active: bool,
     available: bool,
@@ -704,10 +749,11 @@ struct LanShareInfo {
 }
 
 fn build_lan_share_info(app: &AppHandle) -> LanShareInfo {
-    let supported = SHELL_FIRST_MODE.load(Ordering::SeqCst);
-    let enabled = supported && lan_share_enabled();
+    let external = !SHELL_FIRST_MODE.load(Ordering::SeqCst);
+    let supported = true;
+    let enabled = lan_share_enabled();
     let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
-    let command_ready = command_accepts_web_args(&command);
+    let command_ready = external || command_accepts_web_args(&command);
     let current_ip = primary_lan_ipv4().map(|ip| ip.to_string());
     let state = app.state::<ShareState>();
     let active_ip = state
@@ -735,6 +781,7 @@ fn build_lan_share_info(app: &AppHandle) -> LanShareInfo {
     };
     LanShareInfo {
         supported,
+        external,
         enabled,
         active,
         available: current_ip.is_some(),
@@ -747,17 +794,22 @@ fn build_lan_share_info(app: &AppHandle) -> LanShareInfo {
 }
 
 fn update_url() -> Option<String> {
-    std::env::var(UPDATE_URL_ENV)
+    if let Some(url) = std::env::var(UPDATE_URL_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .or_else(|| {
-            file_config()?
-                .get(UPDATE_URL_KEY)
-                .and_then(|value| value.as_str())
+    {
+        return Some(url);
+    }
+    if let Some(config) = file_config() {
+        if let Some(value) = config.get(UPDATE_URL_KEY) {
+            return value
+                .as_str()
                 .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        })
+                .filter(|value| !value.is_empty());
+        }
+    }
+    Some(DEFAULT_UPDATE_URL.to_string())
 }
 
 fn validate_update_url(raw: &str) -> Result<(), String> {
@@ -1163,7 +1215,7 @@ fn spawn_restart_helper(binary: &Path, pid: u32) -> Result<(), String> {
 
 fn perform_update_check(app: &AppHandle) -> Result<(), String> {
     let result = (|| -> Result<(), String> {
-        let url = update_url().ok_or_else(|| "update source is not configured".to_string())?;
+        let url = update_url().ok_or_else(|| "update source is disabled".to_string())?;
         validate_update_url(&url)?;
         clear_pending_update(app);
         update_info_mut(app, |info| {
@@ -1327,11 +1379,10 @@ fn perform_update_download(app: &AppHandle) -> Result<(), String> {
             info.total = 0;
             info.error.clear();
         });
-        let executable =
-            std::env::current_exe().map_err(|error| format!("cannot locate executable: {error}"))?;
-        let directory = executable
+        let (target, _) = update_install_paths()?;
+        let directory = target
             .parent()
-            .ok_or_else(|| "executable has no parent directory".to_string())?;
+            .ok_or_else(|| "update target has no parent directory".to_string())?;
         let agent = http_agent(Duration::from_secs(600));
         let mut last_error = String::new();
         for attempt in 0..UPDATE_NETWORK_ATTEMPTS {
@@ -1388,6 +1439,31 @@ fn perform_update_download(app: &AppHandle) -> Result<(), String> {
     result
 }
 
+/// Resolve the file an update replaces and the file the restart helper must
+/// launch. AppImages run from a temporary read-only mount, so their persistent
+/// `APPIMAGE` file is the update target instead of `current_exe()`.
+fn update_install_paths() -> Result<(PathBuf, PathBuf), String> {
+    let executable =
+        std::env::current_exe().map_err(|error| format!("cannot locate executable: {error}"))?;
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|value| !value.is_empty()) {
+        let appimage = PathBuf::from(appimage);
+        let resolved = std::fs::canonicalize(&appimage).map_err(|error| {
+            format!(
+                "cannot resolve AppImage {}: {error}",
+                appimage.display()
+            )
+        })?;
+        if !resolved.is_file() {
+            return Err(format!(
+                "AppImage target {} is not a regular file",
+                resolved.display()
+            ));
+        }
+        return Ok((resolved.clone(), resolved));
+    }
+    Ok((executable.clone(), executable))
+}
+
 fn perform_update_install(app: &AppHandle) -> Result<(), String> {
     let (temp_path, expected_sha) = {
         let state = app.state::<UpdateState>();
@@ -1423,12 +1499,14 @@ fn perform_update_install(app: &AppHandle) -> Result<(), String> {
                 "update checksum mismatch before install: expected {expected_sha}, got {digest}"
             ));
         }
-        let executable =
-            std::env::current_exe().map_err(|error| format!("cannot locate executable: {error}"))?;
+        let (target, restart_path) = update_install_paths()?;
         #[cfg(unix)]
         {
-            std::fs::rename(&temp_path, &executable).map_err(|error| {
-                format!("cannot replace executable {}: {error}", executable.display())
+            std::fs::rename(&temp_path, &target).map_err(|error| {
+                format!(
+                    "cannot replace update target {}: {error}",
+                    target.display()
+                )
             })?;
         }
         #[cfg(not(unix))]
@@ -1443,7 +1521,7 @@ fn perform_update_install(app: &AppHandle) -> Result<(), String> {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         }
         let pid = std::process::id();
-        spawn_restart_helper(&executable, pid)?;
+        spawn_restart_helper(&restart_path, pid)?;
         QUITTING.store(true, Ordering::SeqCst);
         stop_child(app);
         app.exit(0);
@@ -1465,7 +1543,7 @@ fn spawn_update_task(app: &AppHandle, task: UpdateTask) -> Result<(), String> {
     }
     let preflight = match task {
         UpdateTask::Check => update_url()
-            .ok_or_else(|| "update source is not configured".to_string())
+            .ok_or_else(|| "update source is disabled".to_string())
             .and_then(|url| validate_update_url(&url)),
         UpdateTask::Download => {
             let available = state
@@ -1740,6 +1818,10 @@ fn error_page_script(
     recovery: Option<&RecoveryUiText>,
 ) -> String {
     let mut script = String::from("(() => {\n");
+    script.push_str(&format!(
+        "window.__DSH_LITE_THEME_SETTING__ = {};\n",
+        js_string(&theme_setting())
+    ));
     script.push_str(PAGE_THEME_SCRIPT);
     script.push_str("document.body.style.cssText = 'display:block;margin:0;background:var(--dsh-lite-bg);color:var(--dsh-lite-fg);';\n");
     script.push_str("document.body.innerHTML = '';\n");
@@ -1996,6 +2078,7 @@ struct ProfileRecoveryPlan {
 #[derive(Debug)]
 struct RecoveryOutcome {
     backup: Option<PathBuf>,
+    home_backup: Option<PathBuf>,
     bundles_changed: bool,
     removed_bundles: Vec<String>,
 }
@@ -2139,18 +2222,18 @@ fn write_manifest_atomic(path: &Path, value: &serde_json::Value) -> Result<(), S
     Ok(())
 }
 
-fn backup_profile_patch(profile_dir: &Path) -> Result<PathBuf, String> {
-    let patch_path = profile_dir.join(PROFILE_PATCH_FILENAME);
+fn backup_patch_in_dir(directory: &Path) -> Result<PathBuf, String> {
+    let patch_path = directory.join(PROFILE_PATCH_FILENAME);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
     let base = format!("{PROFILE_PATCH_FILENAME}.bak-{stamp}");
-    let mut backup = profile_dir.join(&base);
+    let mut backup = directory.join(&base);
     let mut ordinal = 0;
     while backup.exists() {
         ordinal += 1;
-        backup = profile_dir.join(format!("{base}-{ordinal}"));
+        backup = directory.join(format!("{base}-{ordinal}"));
     }
     std::fs::rename(&patch_path, &backup)
         .map_err(|error| format!("cannot back up {}: {error}", patch_path.display()))?;
@@ -2160,7 +2243,7 @@ fn backup_profile_patch(profile_dir: &Path) -> Result<PathBuf, String> {
 fn recover_profile_dir(profile_dir: &Path) -> Result<RecoveryOutcome, String> {
     let plan = inspect_profile(profile_dir)?;
     let backup = if plan.patch_exists {
-        Some(backup_profile_patch(profile_dir)?)
+        Some(backup_patch_in_dir(profile_dir)?)
     } else {
         None
     };
@@ -2174,6 +2257,7 @@ fn recover_profile_dir(profile_dir: &Path) -> Result<RecoveryOutcome, String> {
     }
     Ok(RecoveryOutcome {
         backup,
+        home_backup: None,
         bundles_changed,
         removed_bundles: plan.extra_bundles,
     })
@@ -2182,7 +2266,19 @@ fn recover_profile_dir(profile_dir: &Path) -> Result<RecoveryOutcome, String> {
 fn recover_web_profile() -> Result<RecoveryOutcome, String> {
     let profile_dir =
         web_profile_dir().ok_or_else(|| "cannot resolve DSH_HOME".to_string())?;
-    recover_profile_dir(&profile_dir)
+    let mut outcome = recover_profile_dir(&profile_dir)?;
+    if let Some(home) = dsh_home_from_env() {
+        outcome.home_backup = backup_home_patch(&home)?;
+    }
+    Ok(outcome)
+}
+
+fn backup_home_patch(home: &Path) -> Result<Option<PathBuf>, String> {
+    let patch = home.join(PROFILE_PATCH_FILENAME);
+    if std::fs::symlink_metadata(&patch).is_err() {
+        return Ok(None);
+    }
+    backup_patch_in_dir(home).map(Some)
 }
 
 fn web_profile_has_recovery_work() -> bool {
@@ -2190,6 +2286,19 @@ fn web_profile_has_recovery_work() -> bool {
         .and_then(|profile_dir| inspect_profile(&profile_dir).ok())
         .map(|plan| plan.needs_recovery)
         .unwrap_or(false)
+}
+
+fn home_patch_has_recovery_work() -> bool {
+    dsh_home_from_env()
+        .map(|home| home.join(PROFILE_PATCH_FILENAME))
+        .map(|patch| {
+            std::fs::symlink_metadata(&patch).is_ok() && patch_has_meaningful_content(&patch)
+        })
+        .unwrap_or(false)
+}
+
+fn recovery_has_work() -> bool {
+    home_patch_has_recovery_work() || web_profile_has_recovery_work()
 }
 
 fn set_recovery_notice(notice: Option<String>) {
@@ -2256,11 +2365,22 @@ fn recovery_outcome_text(outcome: &RecoveryOutcome, automatic: bool) -> String {
             format!("The previous profile patch was backed up as {name}.")
         });
     }
-    if !outcome.bundles_changed && outcome.backup.is_none() {
+    if let Some(backup) = &outcome.home_backup {
+        let name = backup
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("cordis.patch.yml.bak");
         parts.push(if chinese {
-            "web profile 没有需要清理的额外插件或 patch。".to_string()
+            format!("原 DSH home 级 patch 已备份为 {name} 并移除。")
         } else {
-            "The web profile had no extra plugins or patch to reset.".to_string()
+            format!("The previous DSH home-level patch was backed up as {name} and removed.")
+        });
+    }
+    if !outcome.bundles_changed && outcome.backup.is_none() && outcome.home_backup.is_none() {
+        parts.push(if chinese {
+            "web profile 与 DSH home 没有需要清理的额外插件或 patch。".to_string()
+        } else {
+            "The web profile and DSH home had no extra plugins or patch to reset.".to_string()
         });
     }
     parts.push(if chinese {
@@ -2293,17 +2413,17 @@ struct RecoveryUiText {
 fn recovery_ui_text(detected_plugin_failure: bool) -> RecoveryUiText {
     let chinese = effective_language() == "zh";
     let note = match (chinese, detected_plugin_failure) {
-        (true, true) => "DSH 启动时报告了插件或 profile 配置问题。安全模式会重置 web profile 的插件列表、禁用额外插件（保留已安装包），并把当前 profile patch 备份到同目录。启动后可在 DSH 的 Plugins 页面重新启用或更新插件。",
-        (true, false) => "如果启动失败与插件或 DSH profile 配置有关，可以用安全模式重启：重置 web profile 的插件列表、禁用额外插件（保留已安装包），并把当前 profile patch 备份到同目录。启动后可在 DSH 的 Plugins 页面重新启用或更新插件。",
-        (false, true) => "DSH reported a plugin or profile configuration problem during startup. Safe mode restores the web profile's default bundle list, disables extra plugins (keeping installed packages), and backs up the current profile patch next to it. After startup, re-enable or update plugins from DSH's Plugins page.",
-        (false, false) => "If a plugin or DSH profile configuration is preventing startup, restart in safe mode: it restores the web profile's default bundle list, disables extra plugins (keeping installed packages), and backs up the current profile patch next to it. After startup, re-enable or update plugins from DSH's Plugins page.",
+        (true, true) => "DSH 启动时报告了插件或 profile 配置问题。安全模式会重置 web profile 的插件列表、禁用额外插件（保留已安装包），并把 profile 级与 DSH home 级的当前 patch 备份后移除。启动后可在 DSH 的 Plugins 页面重新启用或更新插件。",
+        (true, false) => "如果启动失败与插件或 DSH profile 配置有关，可以用安全模式重启：重置 web profile 的插件列表、禁用额外插件（保留已安装包），并把 profile 级与 DSH home 级的当前 patch 备份后移除。启动后可在 DSH 的 Plugins 页面重新启用或更新插件。",
+        (false, true) => "DSH reported a plugin or profile configuration problem during startup. Safe mode restores the web profile's default bundle list, disables extra plugins (keeping installed packages), and backs up and removes the current profile-level and DSH home-level patches. After startup, re-enable or update plugins from DSH's Plugins page.",
+        (false, false) => "If a plugin or DSH profile configuration is preventing startup, restart in safe mode: it restores the web profile's default bundle list, disables extra plugins (keeping installed packages), and backs up and removes the current profile-level and DSH home-level patches. After startup, re-enable or update plugins from DSH's Plugins page.",
     };
     RecoveryUiText {
         note: note.to_string(),
         button: if chinese {
-            "禁用额外插件、备份 profile patch 并重启".to_string()
+            "禁用额外插件、备份并移除 profile/home patch 并重启".to_string()
         } else {
-            "Disable extra plugins, back up profile patch, and restart".to_string()
+            "Disable extra plugins, back up and remove profile/home patches, and restart".to_string()
         },
         starting: if chinese {
             "正在进入安全模式…".to_string()
@@ -2360,6 +2480,7 @@ fn lite_get_settings(app: AppHandle) -> SettingsInfo {
         web_notifications: web_notifications_enabled(),
         notification_permission: notification_permission(&app),
         language: language_setting(),
+        theme: theme_setting(),
         effective_language: effective_language(),
         source: source.to_string(),
         config_path: config_path().display().to_string(),
@@ -2375,6 +2496,7 @@ fn lite_save_settings(
     proxy: String,
     web_notifications: Option<bool>,
     language: Option<String>,
+    theme: Option<String>,
 ) -> Result<(), String> {
     let command = command.trim();
     let proxy = proxy.trim();
@@ -2403,8 +2525,12 @@ fn lite_save_settings(
     if let Some(language) = language {
         set_language_in_document(&mut document, &language);
     }
+    if let Some(theme) = theme {
+        set_theme_in_document(&mut document, &theme);
+    }
     write_config_document(document)?;
     refresh_tray_language(&app);
+    broadcast_theme(&app);
     Ok(())
 }
 
@@ -2420,6 +2546,34 @@ fn set_language_in_document(
         );
     } else {
         document.remove(LANGUAGE_KEY);
+    }
+}
+
+fn set_theme_in_document(
+    document: &mut serde_json::Map<String, serde_json::Value>,
+    theme: &str,
+) {
+    let theme = theme.trim();
+    if matches!(theme, "light" | "dark") {
+        document.insert(
+            THEME_KEY.into(),
+            serde_json::Value::String(theme.to_string()),
+        );
+    } else {
+        document.remove(THEME_KEY);
+    }
+}
+
+fn broadcast_theme(app: &AppHandle) {
+    let theme = theme_setting();
+    for label in ["main", "splash"] {
+        if app.get_webview_window(label).is_some() {
+            if let Err(error) = app.emit_to(label, THEME_EVENT, theme.clone()) {
+                if verbose_logging() {
+                    eprintln!("dsh-lite: cannot send theme to {label}: {error}");
+                }
+            }
+        }
     }
 }
 
@@ -2443,28 +2597,77 @@ fn lite_set_language(app: AppHandle, language: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn lite_set_theme(app: AppHandle, theme: String) -> Result<(), String> {
+    let mut document = existing_config_document();
+    set_theme_in_document(&mut document, &theme);
+    write_config_document(document)?;
+    broadcast_theme(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn lite_read_clipboard_image(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use base64::Engine as _;
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+            // Keep one reference to the singleton alive until the request
+            // callback runs; WebKitGTK never exposes an image file for the
+            // native paste event, so the shell has to read it on the page's
+            // behalf.
+            let clipboard_keep = clipboard.clone();
+            clipboard.request_image(move |_clipboard, pixbuf| {
+                let _keep = &clipboard_keep;
+                let result = match pixbuf {
+                    Some(pixbuf) => pixbuf
+                        .save_to_bufferv("png", &[])
+                        .map(|bytes| {
+                            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+                        })
+                        .map_err(|error| format!("cannot encode clipboard image: {error}")),
+                    None => Ok(None),
+                };
+                let _ = sender.send(result);
+            });
+        })
+        .map_err(|error| format!("cannot access the main thread: {error}"))?;
+        receiver
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| "timed out while reading the system clipboard".to_string())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Err("clipboard image paste is only implemented on Linux".to_string())
+    }
+}
+
+#[tauri::command]
 fn lite_get_lan_share(app: AppHandle) -> LanShareInfo {
     build_lan_share_info(&app)
 }
 
 #[tauri::command]
 fn lite_set_lan_share(app: AppHandle, enabled: bool) -> Result<LanShareInfo, String> {
-    if !SHELL_FIRST_MODE.load(Ordering::SeqCst) {
-        return Err("LAN sharing is only available in shell-first mode".to_string());
-    }
+    let mut lan_ip = None;
     if enabled {
-        if primary_lan_ipv4().is_none() {
-            return Err("no usable LAN IPv4 address was found".to_string());
-        }
-        let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
-        if !command_accepts_web_args(&command) {
-            return Err(format!(
-                "the launch command must accept ${WEB_ARGS_ENV} or be a simple command line"
-            ));
+        let ip = primary_lan_ipv4()
+            .ok_or_else(|| "no usable LAN IPv4 address was found".to_string())?;
+        lan_ip = Some(ip.to_string());
+        if SHELL_FIRST_MODE.load(Ordering::SeqCst) {
+            let command = configured_command().unwrap_or_else(|| DEFAULT_COMMAND.to_string());
+            if !command_accepts_web_args(&command) {
+                return Err(format!(
+                    "the launch command must accept ${WEB_ARGS_ENV} or be a simple command line"
+                ));
+            }
         }
     }
     let mut document = existing_config_document();
-    set_lan_share_in_document(&mut document, enabled);
+    set_lan_share_in_document(&mut document, enabled, lan_ip.as_deref());
     write_config_document(document)?;
     Ok(build_lan_share_info(&app))
 }
@@ -2789,6 +2992,11 @@ fn default_download_dir(app: &AppHandle) -> PathBuf {
 fn reset_splash_page_script(notice: Option<&str>) -> String {
     let notice_json = notice.map(js_string).unwrap_or_else(|| "null".to_string());
     let mut script = String::from("(() => {\n");
+    script.push_str(&format!(
+        "window.__DSH_LITE_THEME_SETTING__ = {};\n",
+        js_string(&theme_setting())
+    ));
+    script.push_str("if (typeof window.__dshLiteApplyTheme === 'function') window.__dshLiteApplyTheme();\n");
     script.push_str("document.body.style.cssText = '';\n");
     script.push_str("document.body.innerHTML = '';\n");
     script.push_str("const main = document.createElement('main');\n");
@@ -2819,6 +3027,10 @@ fn build_splash_window(
         .min_inner_size(420.0, 260.0)
         .center()
         .visible(false);
+    builder = builder.initialization_script(format!(
+        "window.__DSH_LITE_THEME_SETTING__ = {};",
+        js_string(&theme_setting())
+    ));
     if let Some(notice) = notice {
         builder = builder.initialization_script(format!(
             "window.__DSH_LITE_NOTICE__ = {};",
@@ -3364,7 +3576,7 @@ fn spawn_harness(
                 detected_plugin_failure = signal_state.startup_failed;
                 if !QUITTING.load(Ordering::SeqCst)
                     && should_auto_recover(&signal_state, &failed_command)
-                    && web_profile_has_recovery_work()
+                    && recovery_has_work()
                 {
                     eprintln!(
                         "dsh-lite: third-party plugin startup failure detected; entering safe mode"
@@ -3634,6 +3846,8 @@ fn main() {
             lite_reveal_last_download,
             lite_set_web_notifications,
             lite_set_language,
+            lite_set_theme,
+            lite_read_clipboard_image,
             lite_get_lan_share,
             lite_set_lan_share,
             lite_get_update_state,
@@ -3662,6 +3876,19 @@ fn main() {
                 .unwrap_or(false);
 
             if let Some(url) = external_url {
+                if let Some(lan_ip) = lan_ip_from_url(&url) {
+                    grant_lan_capability(app.handle(), &lan_ip);
+                    let share = app.state::<ShareState>();
+                    *share
+                        .lan_ip
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(lan_ip);
+                    *share
+                        .url
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(url.to_string());
+                }
                 let allowed_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
                 let window = build_main_window(
                     app.handle(),
@@ -4073,7 +4300,7 @@ mod tests {
     }
 
     #[test]
-    fn lan_capability_excludes_safe_mode_recovery() {
+    fn lan_capability_excludes_local_only_commands() {
         let permissions = shell_permissions();
         assert!(permissions
             .iter()
@@ -4081,6 +4308,9 @@ mod tests {
         assert!(!permissions
             .iter()
             .any(|permission| permission == RECOVERY_PERMISSION));
+        assert!(!permissions
+            .iter()
+            .any(|permission| permission == CLIPBOARD_PERMISSION));
         let default: serde_json::Value =
             serde_json::from_str(DEFAULT_CAPABILITY_JSON).unwrap();
         assert!(default
@@ -4089,5 +4319,29 @@ mod tests {
             .unwrap()
             .iter()
             .any(|permission| permission.as_str() == Some(RECOVERY_PERMISSION)));
+        assert!(default
+            .get("permissions")
+            .and_then(|value| value.as_array())
+            .unwrap()
+            .iter()
+            .any(|permission| permission.as_str() == Some(CLIPBOARD_PERMISSION)));
+    }
+
+    #[test]
+    fn safe_mode_backs_up_and_removes_home_patch() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let patch = "- id: ui-settings-general\n  disabled: true\n";
+        fs::write(home.join(PROFILE_PATCH_FILENAME), patch).unwrap();
+        let backup = backup_home_patch(home)
+            .unwrap()
+            .expect("home patch backup");
+        assert!(backup
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("cordis.patch.yml.bak-")));
+        assert_eq!(fs::read_to_string(&backup).unwrap(), patch);
+        assert!(!home.join(PROFILE_PATCH_FILENAME).exists());
+        assert!(backup_home_patch(home).unwrap().is_none());
     }
 }

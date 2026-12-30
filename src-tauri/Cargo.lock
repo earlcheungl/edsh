@@ -921,6 +921,7 @@ dependencies = [
 name = "dsh-lite-shell"
 version = "0.2.1"
 dependencies = [
+ "base64 0.23.1",
  "gio",
  "glib",
  "gtk",

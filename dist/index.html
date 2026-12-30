@@ -4,6 +4,27 @@
     <meta charset="utf-8" />
     <meta name="color-scheme" content="dark light" />
     <title>DeepSeek Harness</title>
+    <script>
+      (function () {
+        const root = document.documentElement;
+        const media = window.matchMedia("(prefers-color-scheme: light)");
+        const apply = () => {
+          const setting = window.__DSH_LITE_THEME_SETTING__;
+          if (setting === "light" || setting === "dark") {
+            root.setAttribute("data-dsh-lite-theme", setting);
+          } else {
+            root.removeAttribute("data-dsh-lite-theme");
+          }
+        };
+        apply();
+        window.__dshLiteApplyTheme = apply;
+        if (typeof media.addEventListener === "function") {
+          media.addEventListener("change", apply);
+        } else if (typeof media.addListener === "function") {
+          media.addListener(apply);
+        }
+      })();
+    </script>
     <style>
       :root {
         color-scheme: dark;
@@ -22,6 +43,22 @@
           --dsh-lite-notice-bg: rgba(212,180,90,.18);
           --dsh-lite-notice-fg: #5c4a12;
         }
+      }
+      :root[data-dsh-lite-theme="dark"] {
+        color-scheme: dark;
+        --dsh-lite-bg: #151517;
+        --dsh-lite-fg: #e8e8ea;
+        --dsh-lite-notice-border: #d4b45a;
+        --dsh-lite-notice-bg: rgba(212,180,90,.12);
+        --dsh-lite-notice-fg: #e8e2ce;
+      }
+      :root[data-dsh-lite-theme="light"] {
+        color-scheme: light;
+        --dsh-lite-bg: #f5f5f7;
+        --dsh-lite-fg: #1c1c1f;
+        --dsh-lite-notice-border: #b8860b;
+        --dsh-lite-notice-bg: rgba(212,180,90,.18);
+        --dsh-lite-notice-fg: #5c4a12;
       }
       html { background: var(--dsh-lite-bg); }
       body { margin: 0; background: var(--dsh-lite-bg); color: var(--dsh-lite-fg); font: 15px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; }

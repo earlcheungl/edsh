@@ -3,6 +3,7 @@
   "proxy": "",
   "webNotifications": true,
   "language": "system",
+  "theme": "system",
   "lanShare": false,
-  "updateUrl": ""
+  "updateUrl": "https://github.com/earlcheungl/edsh/releases/latest/download/latest.json"
 }

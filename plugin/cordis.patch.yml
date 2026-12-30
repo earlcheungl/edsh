@@ -2,6 +2,46 @@
 #
 # Applied after dsh-base + dsh-web-app. The web-runtime row would otherwise
 # open the default browser; disable that and insert the native-window row.
+
+# Plugin/direct mode has no shell-managed launch command to add
+# `--host`/`--trusted-host` to. The shell writes the LAN choice to its config;
+# read it here before the webserver row binds. Binding the LAN literal itself
+# also satisfies DSH's API trust fence (the listener bind address is accepted).
+# Shell-first keeps the existing DSH_LITE_WEB_ARGS path, so skip this there.
+- id: webserver
+  config:
+    host: !!js |-
+      (() => {
+        const fallback = ctx.webStartup.host ?? '127.0.0.1'
+        if (process.env.DSH_LITE_MANAGED_BY_SHELL === '1') return fallback
+        try {
+          const fs = process.getBuiltinModule('fs')
+          const path = process.getBuiltinModule('path')
+          const os = process.getBuiltinModule('os')
+          const isIPv4 = process.getBuiltinModule('net').isIPv4
+          const base = process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || '', '.config')
+          const config = JSON.parse(fs.readFileSync(path.join(base, 'dsh-lite', 'config.json'), 'utf8'))
+          if (config.lanShare !== true) return fallback
+          const usable = (ip) => isIPv4(ip) && !ip.startsWith('127.') && ip !== '0.0.0.0' && !ip.startsWith('169.254.') && ip !== '255.255.255.255'
+          const addresses = []
+          for (const [name, entries] of Object.entries(os.networkInterfaces())) {
+            if (/^(lo|docker|veth|virbr|br-|tun|tap|wg|zt|tailscale)/.test(name)) continue
+            for (const entry of entries || []) {
+              if (entry.family === 'IPv4' && !entry.internal && usable(entry.address)) addresses.push(entry.address)
+            }
+          }
+          if (typeof config.lanIp === 'string' && addresses.includes(config.lanIp)) return config.lanIp
+          return addresses[0] || fallback
+        } catch {
+          return fallback
+        }
+      })()
+    port: !!js ctx.webStartup.port ?? 3080
+    tls: !!js ctx.webStartup.tls
+    compression: gzip
+    compressionLevel: 1
+    compressionThresholdBytes: 1024
+
 - id: web-runtime
   config:
     openBrowser: false
