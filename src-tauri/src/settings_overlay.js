@@ -557,8 +557,39 @@
     return false;
   }
 
-  function clipboardShouldPasteImage(transfer) {
+  function clipboardPlainLooksLikeImagePaths(text) {
+    const lines = String(text || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    if (lines.length === 0) return false;
+    return lines.every(
+      (line) =>
+        /^(file:\/\/|\/|[A-Za-z]:[\\/])/i.test(line) &&
+        /\.(png|jpe?g|gif|webp|jfif)$/i.test(line),
+    );
+  }
+
+  function clipboardHasFileData(transfer) {
+    for (const item of Array.from(transfer.items || [])) {
+      const type = String(item.type || "").toLowerCase();
+      if (type === "text/uri-list" || type === "files" || type.includes("gnome-copied-files")) {
+        return true;
+      }
+    }
+    for (const type of Array.from(transfer.types || [])) {
+      const lower = String(type || "").toLowerCase();
+      if (lower === "text/uri-list" || lower === "files" || lower.includes("gnome-copied-files")) {
+        return true;
+      }
+    }
+    if (String(transfer.getData("text/uri-list") || "").includes("file://")) return true;
+    return clipboardPlainLooksLikeImagePaths(transfer.getData("text/plain"));
+  }
+
+  function clipboardShouldReadImages(transfer) {
     if (!transfer || clipboardHasFileItem(transfer)) return false;
+    if (clipboardHasFileData(transfer)) return true;
     for (const item of Array.from(transfer.items || [])) {
       if (item.kind === "string" && String(item.type || "").indexOf("image/") === 0) return true;
     }
@@ -566,16 +597,6 @@
       if (type === "Files" || String(type).indexOf("image/") === 0) return true;
     }
     return transfer.getData("text/plain") === "" && transfer.getData("text/html") === "";
-  }
-
-  function clipboardImageAllowed() {
-    if (location.protocol === "tauri:" || location.hostname === "tauri.localhost") return true;
-    return (
-      location.hostname === "127.0.0.1" ||
-      location.hostname === "localhost" ||
-      location.hostname === "::1" ||
-      location.hostname === "[::1]"
-    );
   }
 
   function dispatchSyntheticPaste(target, transfer) {
@@ -628,25 +649,38 @@
     return true;
   }
 
-  function dispatchImagePaste(target, encoded, text, html) {
-    let binary;
-    try {
-      binary = atob(String(encoded));
-    } catch (_error) {
-      return false;
-    }
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    const file = new File([bytes], "clipboard.png", { type: "image/png" });
+  function dispatchImagesPaste(target, images, text, html) {
+    if (!Array.isArray(images) || images.length === 0) return false;
     let transfer;
     try {
       transfer = new DataTransfer();
     } catch (_error) {
       return false;
     }
-    transfer.items.add(file);
+    let added = 0;
+    for (const image of images.slice(0, 20)) {
+      if (!image || typeof image.data !== "string") continue;
+      let binary;
+      try {
+        binary = atob(image.data);
+      } catch (_error) {
+        continue;
+      }
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      const file = new File([bytes], String(image.name || "clipboard.png"), {
+        type: String(image.media_type || "image/png"),
+      });
+      try {
+        transfer.items.add(file);
+        added += 1;
+      } catch (_error) {
+        // skip a malformed clipboard entry and keep the rest
+      }
+    }
+    if (added === 0) return false;
     if (html) transfer.setData("text/html", html);
     if (text) transfer.setData("text/plain", text);
     dispatchSyntheticPaste(target, transfer);
@@ -659,17 +693,16 @@
     window.addEventListener(
       "paste",
       (event) => {
-        if (!clipboardImageAllowed()) return;
         const transfer = event.clipboardData;
-        if (!clipboardShouldPasteImage(transfer)) return;
+        if (!clipboardShouldReadImages(transfer)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         const target = event.target;
         const text = transfer.getData("text/plain");
         const html = transfer.getData("text/html");
-        invoke("lite_read_clipboard_image")
-          .then((encoded) => {
-            if (encoded && dispatchImagePaste(target, encoded, text, html)) return;
+        invoke("lite_read_clipboard_images")
+          .then((images) => {
+            if (dispatchImagesPaste(target, images, text, html)) return;
             if (pasteTextFallback(target, text, html)) return;
             showTransientToast(t("clipboardNoImage"));
           })

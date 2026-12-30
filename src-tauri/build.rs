@@ -14,7 +14,7 @@ fn main() {
                 "lite_set_web_notifications",
                 "lite_set_language",
                 "lite_set_theme",
-                "lite_read_clipboard_image",
+                "lite_read_clipboard_images",
                 "lite_get_lan_share",
                 "lite_set_lan_share",
                 "lite_get_update_state",

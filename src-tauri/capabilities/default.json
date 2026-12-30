@@ -27,7 +27,7 @@
     "allow-lite-set-web-notifications",
     "allow-lite-set-language",
     "allow-lite-set-theme",
-    "allow-lite-read-clipboard-image",
+    "allow-lite-read-clipboard-images",
     "allow-lite-get-lan-share",
     "allow-lite-set-lan-share",
     "allow-lite-get-update-state",

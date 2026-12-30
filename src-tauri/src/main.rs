@@ -98,7 +98,11 @@ const PROFILE_PATCH_FILENAME: &str = "cordis.patch.yml";
 /// The safe-mode recovery action must stay local-only: the LAN capability filter
 /// in `shell_permissions` removes this permission.
 const RECOVERY_PERMISSION: &str = "allow-lite-recover-profile";
-const CLIPBOARD_PERMISSION: &str = "allow-lite-read-clipboard-image";
+/// DSH accepts up to 50 MiB encoded per image and 200 MiB aggregate; these
+/// limits keep base64 output safely below those ceilings.
+const CLIPBOARD_IMAGE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+const CLIPBOARD_IMAGE_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const CLIPBOARD_IMAGE_MAX_COUNT: usize = 20;
 const USER_AGENT: &str = concat!("DSH-Lite/", env!("CARGO_PKG_VERSION"));
 const APP_ICON_32: &[u8] = include_bytes!("../icons/32x32.png");
 const APP_ICON_128: &[u8] = include_bytes!("../icons/128x128.png");
@@ -337,6 +341,13 @@ struct SettingsInfo {
     config_path: String,
     default_command: String,
     env_override: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ClipboardImage {
+    name: String,
+    media_type: String,
+    data: String,
 }
 
 fn primary_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
@@ -658,9 +669,7 @@ fn shell_permissions() -> Vec<String> {
             permissions
                 .into_iter()
                 .filter_map(|permission| permission.as_str().map(str::to_string))
-                .filter(|permission| {
-                    permission != RECOVERY_PERMISSION && permission != CLIPBOARD_PERMISSION
-                })
+                .filter(|permission| permission != RECOVERY_PERMISSION)
                 .collect()
         })
         .unwrap_or_default()
@@ -2605,8 +2614,109 @@ fn lite_set_theme(app: AppHandle, theme: String) -> Result<(), String> {
     Ok(())
 }
 
+fn image_extension_media_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" | "jfif" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn detected_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn read_clipboard_image_file(path: &Path) -> Option<(String, String, Vec<u8>)> {
+    // Only inspect paths whose names already look like images; a clipboard
+    // file list must not turn into arbitrary file reads.
+    image_extension_media_type(path)?;
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > CLIPBOARD_IMAGE_MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let media_type = detected_image_media_type(&bytes)?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("image")
+        .to_string();
+    Some((name, media_type.to_string(), bytes))
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_images_from_uri_strings<'a>(
+    uris: impl IntoIterator<Item = &'a str>,
+) -> Vec<ClipboardImage> {
+    use base64::Engine as _;
+
+    let mut images = Vec::new();
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    for uri in uris {
+        if images.len() >= CLIPBOARD_IMAGE_MAX_COUNT {
+            break;
+        }
+        let Ok(url) = Url::parse(uri) else {
+            continue;
+        };
+        if url.scheme() != "file" {
+            continue;
+        }
+        let Ok(path) = url.to_file_path() else {
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some((name, media_type, bytes)) = read_clipboard_image_file(&path) else {
+            continue;
+        };
+        let size = bytes.len() as u64;
+        if total.saturating_add(size) > CLIPBOARD_IMAGE_MAX_TOTAL_BYTES {
+            continue;
+        }
+        total += size;
+        images.push(ClipboardImage {
+            name,
+            media_type,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+    }
+    images
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_images_from_uris(uris: &[glib::GString]) -> Vec<ClipboardImage> {
+    clipboard_images_from_uri_strings(uris.iter().map(|uri| uri.as_str()))
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_images_from_selection_data(data: &[u8]) -> Vec<ClipboardImage> {
+    let text = String::from_utf8_lossy(data);
+    clipboard_images_from_uri_strings(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("file://")),
+    )
+}
+
 #[tauri::command]
-async fn lite_read_clipboard_image(app: AppHandle) -> Result<Option<String>, String> {
+async fn lite_read_clipboard_images(app: AppHandle) -> Result<Vec<ClipboardImage>, String> {
     #[cfg(target_os = "linux")]
     {
         use base64::Engine as _;
@@ -2614,28 +2724,54 @@ async fn lite_read_clipboard_image(app: AppHandle) -> Result<Option<String>, Str
         let (sender, receiver) = std::sync::mpsc::channel();
         app.run_on_main_thread(move || {
             let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
-            // Keep one reference to the singleton alive until the request
-            // callback runs; WebKitGTK never exposes an image file for the
-            // native paste event, so the shell has to read it on the page's
-            // behalf.
-            let clipboard_keep = clipboard.clone();
-            clipboard.request_image(move |_clipboard, pixbuf| {
-                let _keep = &clipboard_keep;
-                let result = match pixbuf {
-                    Some(pixbuf) => pixbuf
-                        .save_to_bufferv("png", &[])
-                        .map(|bytes| {
-                            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
-                        })
-                        .map_err(|error| format!("cannot encode clipboard image: {error}")),
-                    None => Ok(None),
-                };
-                let _ = sender.send(result);
+            // Keep a reference to the singleton alive until the request
+            // callback runs; WebKitGTK exposes neither clipboard images nor
+            // file-manager file lists as paste files, so the shell reads
+            // them on the page's behalf.
+            let request_keep = clipboard.clone();
+            clipboard.request_uris(move |clipboard, uris| {
+                let _keep = &request_keep;
+                let images = clipboard_images_from_uris(uris);
+                if !images.is_empty() {
+                    let _ = sender.send(Ok(images));
+                    return;
+                }
+                for target in [
+                    "x-special/gnome-copied-files",
+                    "x-special/nautilus-clipboard",
+                ] {
+                    let atom = gtk::gdk::Atom::intern(target);
+                    let Some(selection) = clipboard.wait_for_contents(&atom) else {
+                        continue;
+                    };
+                    let images = clipboard_images_from_selection_data(&selection.data());
+                    if !images.is_empty() {
+                        let _ = sender.send(Ok(images));
+                        return;
+                    }
+                }
+                let image_keep = clipboard.clone();
+                let image_sender = sender.clone();
+                clipboard.request_image(move |_clipboard, pixbuf| {
+                    let _keep = &image_keep;
+                    let result = match pixbuf {
+                        Some(pixbuf) => pixbuf.save_to_bufferv("png", &[]).map(|bytes| {
+                            vec![ClipboardImage {
+                                name: "clipboard.png".to_string(),
+                                media_type: "image/png".to_string(),
+                                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                            }]
+                        }),
+                        None => Ok(Vec::new()),
+                    }
+                    .map_err(|error| format!("cannot encode clipboard image: {error}"));
+                    let _ = image_sender.send(result);
+                });
             });
         })
         .map_err(|error| format!("cannot access the main thread: {error}"))?;
         receiver
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "timed out while reading the system clipboard".to_string())?
     }
     #[cfg(not(target_os = "linux"))]
@@ -3847,7 +3983,7 @@ fn main() {
             lite_set_web_notifications,
             lite_set_language,
             lite_set_theme,
-            lite_read_clipboard_image,
+            lite_read_clipboard_images,
             lite_get_lan_share,
             lite_set_lan_share,
             lite_get_update_state,
@@ -4300,7 +4436,7 @@ mod tests {
     }
 
     #[test]
-    fn lan_capability_excludes_local_only_commands() {
+    fn lan_capability_keeps_clipboard_and_excludes_recovery() {
         let permissions = shell_permissions();
         assert!(permissions
             .iter()
@@ -4308,9 +4444,10 @@ mod tests {
         assert!(!permissions
             .iter()
             .any(|permission| permission == RECOVERY_PERMISSION));
-        assert!(!permissions
+        let clipboard_permission = "allow-lite-read-clipboard-images";
+        assert!(permissions
             .iter()
-            .any(|permission| permission == CLIPBOARD_PERMISSION));
+            .any(|permission| permission == clipboard_permission));
         let default: serde_json::Value =
             serde_json::from_str(DEFAULT_CAPABILITY_JSON).unwrap();
         assert!(default
@@ -4324,7 +4461,7 @@ mod tests {
             .and_then(|value| value.as_array())
             .unwrap()
             .iter()
-            .any(|permission| permission.as_str() == Some(CLIPBOARD_PERMISSION)));
+            .any(|permission| permission.as_str() == Some(clipboard_permission)));
     }
 
     #[test]
@@ -4343,5 +4480,25 @@ mod tests {
         assert_eq!(fs::read_to_string(&backup).unwrap(), patch);
         assert!(!home.join(PROFILE_PATCH_FILENAME).exists());
         assert!(backup_home_patch(home).unwrap().is_none());
+    }
+
+    #[test]
+    fn clipboard_image_files_are_read_only_when_they_look_like_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let png = temp.path().join("shot.PNG");
+        let png_bytes = b"\x89PNG\r\n\x1a\n";
+        fs::write(&png, png_bytes).unwrap();
+        let (name, media_type, bytes) = read_clipboard_image_file(&png).unwrap();
+        assert_eq!(name, "shot.PNG");
+        assert_eq!(media_type, "image/png");
+        assert_eq!(bytes, png_bytes);
+
+        let fake = temp.path().join("fake.png");
+        fs::write(&fake, b"not an image").unwrap();
+        assert!(read_clipboard_image_file(&fake).is_none());
+
+        let text = temp.path().join("notes.txt");
+        fs::write(&text, png_bytes).unwrap();
+        assert!(read_clipboard_image_file(&text).is_none());
     }
 }

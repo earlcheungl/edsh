@@ -23,7 +23,7 @@ tray integration are Linux-focused.
   commands and allow only them plus the notification plugin's
   permission/notify commands for the local splash and loopback DSH origins;
   `ShareState` adds those permissions at runtime for the active LAN origin,
-  excluding the local-only safe-mode recovery and clipboard image commands.
+  excluding the local-only safe-mode recovery command.
 - `plugin/` — optional DSH profile plugin (`dsh-lite-shell`) used for
   notifications in shell-first mode and the legacy plugin/direct launcher.
   Its `package.json` declares `engines.dsh` (currently
@@ -84,11 +84,15 @@ tray integration are Linux-focused.
   `dist/index.html`, `PAGE_THEME_SCRIPT` in `src-tauri/src/main.rs` and
   `OVERLAY_THEME` in `settings_overlay.js` in sync. The setting does not
   change DSH's own page theme.
-- Clipboard image paste is shell-owned: WebKitGTK does not expose clipboard
-  images as paste files, so the overlay detects an image clipboard, calls
-  `lite_read_clipboard_image` (GTK clipboard read, PNG + base64) and
-  dispatches a synthetic file paste. Keep that command local-only: exclude it
-  from the LAN capability like safe-mode recovery.
+- Clipboard image paste has two paths. WebKitGTK can expose a screenshot as a
+  native paste file, which DSH handles itself; file-manager copies arrive only
+  as `text/uri-list` (or `x-special/gnome-copied-files`), so the overlay
+  detects that clipboard shape, calls `lite_read_clipboard_images` and
+  dispatches a synthetic file paste. The Rust side reads only image-named
+  files listed by the system clipboard, falls back to GTK image data, and
+  never accepts paths supplied by the page. Keep that command available to
+  the local main window on loopback and LAN origins; LAN sharing loads the
+  main window from the LAN URL, so excluding it breaks file paste.
 - The window-state plugin owns only POSITION and MAXIMIZED. Do not re-enable
   its SIZE flag on Linux/GTK: Tao's `inner_size()` includes the client-side
   decorations while `set_size()` sizes the content, so the saved size grows
@@ -101,13 +105,14 @@ tray integration are Linux-focused.
   recovery commands (plus the notification plugin's permission/notify
   commands), and only for `main`/`splash` and loopback origins plus the active
   LAN origin of `main`.
-  Keep `lite_recover_profile` and `lite_read_clipboard_image` local-only:
-  remove both permissions from the permissions copied into the LAN capability
-  and recheck the calling window's label/origin for recovery in the Rust
-  handler. `lite_reveal_last_download` opens only the last stored download
-  directory; never accept a path from the page. Never expose arbitrary
-  commands, filesystem access, or unrestricted shell capability to the web
-  page.
+  Keep `lite_recover_profile` local-only: remove its permission from the
+  permissions copied into the LAN capability and recheck the calling window's
+  label/origin for recovery in the Rust handler. Clipboard image reading stays
+  available on both origins but must continue to read only the system
+  clipboard, never paths supplied by the page. `lite_reveal_last_download`
+  opens only the last stored download directory; never accept a path from the
+  page. Never expose arbitrary commands, filesystem access, or unrestricted
+  shell capability to the web page.
 - Settings are merged into the existing config document, so keys owned by
   other features survive a panel save. The panel owns `webNotifications`
   (the `window.dshShell.notify` toggle), `language` (`zh` / `en`, absent =
@@ -135,8 +140,8 @@ tray integration are Linux-focused.
   `lite_get_lan_share` with a locally generated SVG QR, and add a runtime
   Tauri capability for `http://<lan-ip>:*` on the `main` window with the same
   permissions as `capabilities/default.json` except the local-only safe-mode
-  recovery and clipboard image commands before the window loads. Without that
-  capability the overlay IPC fails on the LAN origin. Toggling `lanShare`
+  recovery before the window loads. Without that capability the overlay IPC
+  fails on the LAN origin. Toggling `lanShare`
   requires a harness restart, which changes the port and token. Plugin/direct
   mode grants the same capability when the initial `DSH_LITE_URL` already
   uses a usable LAN IPv4.
